@@ -14,6 +14,7 @@ import * as G from '../server/globe.js';
 import { Tactics, BOSS } from '../server/tactics.js';
 import { makeAI, makeHorde, plan, playOut } from '../server/tacai.js';
 import * as A from '../public/js/anim.js';
+import { facingToView, viewSrc, hasMultiView, MULTI_VIEWS, stepTurn } from '../public/shared/view.js';
 import { seedDB } from './seed.js';
 import { censor, nameBlocked, loadWords } from '../server/db.js';
 
@@ -877,11 +878,66 @@ const facing = () => check('22. Facing: pieces look where they go and strike, an
   const blow = { id: 1, k: 'u', born: -1e5, clip: { kind: 'melee', x: 1, y: 0, t0: 0 } }, low = A.pose(blow, 130), hit = A.pose(blow, A.MELEE_HIT + 20); assert.ok(low.sy < 0.95 && low.sx > 1.02 && hit.sy < 0.95, 'squash on the wind-up and on the blow'); assert.ok(A.COLLAPSE >= 1300 && A.COLLAPSE <= 1500);
 });
 
+const multiview = async () => {
+  await check('22. 3D multi-view: facing maps to front, side (and mirrored side), and back with smooth turns', async () => {
+    assert.deepEqual(facingToView(1, 0), { view: 'side', mirror: false });
+    assert.deepEqual(facingToView(-1, 0), { view: 'side', mirror: true });
+    assert.deepEqual(facingToView(0, -1), { view: 'back', mirror: false });
+    assert.deepEqual(facingToView(0, 1), { view: 'front', mirror: false });
+    assert.deepEqual(facingToView(1, -1), { view: 'back', mirror: false });
+    assert.deepEqual(facingToView(-1, 1), { view: 'front', mirror: false });
+    assert.deepEqual(facingToView(2, 1), { view: 'side', mirror: false });
+    assert.deepEqual(facingToView(-2, -1), { view: 'side', mirror: true });
+    assert.deepEqual(facingToView(0, 0), { view: 'front', mirror: false });
+    assert.equal(viewSrc('/assets/units/vowblade.png', 'side'), '/assets/units/vowblade_side.png');
+    assert.equal(viewSrc('/assets/units/vowblade.png', 'back'), '/assets/units/vowblade_back.png');
+    assert.equal(viewSrc('/assets/units/vowblade.png', 'front'), '/assets/units/vowblade.png');
+    const st = {};
+    assert.equal(stepTurn(st, { view: 'side', mirror: false }, 0).sx, 1);
+    const mid = stepTurn(st, { view: 'back', mirror: false }, 100);
+    assert.equal(mid.view, 'side');
+    const mid2 = stepTurn(st, { view: 'back', mirror: false }, 170);
+    assert.ok(mid2.sx < 0.5 && mid2.view === 'back', 'squeezes and swaps at midpoint');
+    const done = stepTurn(st, { view: 'back', mirror: false }, 300);
+    assert.deepEqual(done, { view: 'back', mirror: false, sx: 1 });
+  });
+  await check('22. 3D multi-view: generated side and back PNGs are paired and match their front dimensions', async () => {
+    const pngDim = (p) => {
+      const b = fs.readFileSync(p);
+      assert.ok(b.length > 24 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), `valid PNG: ${p}`);
+      return [b.readUInt32BE(16), b.readUInt32BE(20)];
+    };
+    let pairs = 0;
+    for (const dir of ['units', 'monsters', 'bosses']) {
+      const full = path.join(ROOT, 'public', 'assets', dir);
+      const files = fs.readdirSync(full);
+      const sides = files.filter((f) => f.endsWith('_side.png'));
+      const backs = files.filter((f) => f.endsWith('_back.png'));
+      assert.equal(sides.length, backs.length, `${dir} side/back count match`);
+      for (const s of sides) {
+        const base = s.slice(0, -9);
+        const frontPath = path.join(full, `${base}.png`);
+        const sidePath = path.join(full, s);
+        const backPath = path.join(full, `${base}_back.png`);
+        assert.ok(fs.existsSync(frontPath), `front exists for ${base}`);
+        assert.ok(fs.existsSync(backPath), `back exists for ${base}`);
+        const [fw, fh] = pngDim(frontPath);
+        assert.deepEqual(pngDim(sidePath), [fw, fh], `${dir}/${base}_side dimensions`);
+        assert.deepEqual(pngDim(backPath), [fw, fh], `${dir}/${base}_back dimensions`);
+        assert.ok(hasMultiView(`/assets/${dir}/${base}.png`), `MULTI_VIEWS lists ${dir}/${base}`);
+        pairs++;
+      }
+    }
+    assert.equal(MULTI_VIEWS.size, pairs, 'MULTI_VIEWS matches disk pairs');
+    assert.ok(pairs >= 18, `expected at least 18 multi-view character pairs, got ${pairs}`);
+  });
+};
+
 let code = 0;
 console.log('Scars Of War verification');
 // Every group has its own server and data folder, so they run side by side. Name some groups to run only those: node test/verify.js world setup
 const only = process.argv.slice(2);
-for (const r of await Promise.allSettled([content, setup, rules, war, engine, chess, battle, seasons, terrain, world, filter, chat, shop, stripe, saves, migrate, timing, allies, dev, slots, perks, forts, roster, territories, landwar, bordering, warlevels, hunt, moves, sections, sounds, facing].filter((f) => !only.length || only.includes(f.name)).map((f) => f()))) if (r.status === 'rejected') { code = 1; console.error('\nFAILED', r.reason.stack || r.reason); }
+for (const r of await Promise.allSettled([content, setup, rules, war, engine, chess, battle, seasons, terrain, world, filter, chat, shop, stripe, saves, migrate, timing, allies, dev, slots, perks, forts, roster, territories, landwar, bordering, warlevels, hunt, moves, sections, sounds, facing, multiview].filter((f) => !only.length || only.includes(f.name)).map((f) => f()))) if (r.status === 'rejected') { code = 1; console.error('\nFAILED', r.reason.stack || r.reason); }
 const errs = procs.map((p) => p.log).join('').split('\n').filter((l) => /^\[(ws|room|http|db|queue|world)\]|Error/.test(l)); if (errs.length) { code = 1; console.error('\nServer errors:', errs.slice(0, 12).join('\n')); }
 for (const c of clients) c.ws?.terminate();
 await Promise.all(procs.map(halt)); fs.rmSync(TMP, { recursive: true, force: true });

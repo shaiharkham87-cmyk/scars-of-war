@@ -1,6 +1,6 @@
 // The living scene of one territory: its painted ground, its fort, and the stationed soldiers at work.
 // Soldiers follow real paths: out to the workplace, a while of work, then back to the storehouse with a load.
-import { img, drawUnit, look } from './art.js';
+import { img, drawUnit, look, facingToView, stepTurn } from './art.js';
 import { drawKeep, smoke, puff } from './bases.js';
 import { calm } from './dom.js';
 
@@ -60,7 +60,7 @@ function pile(g, [x, y], mats, full) {
 /** A point part of the way along a path of straight steps. */
 function along(path, k) {
   const len = []; let all = 0; for (let i = 1; i < path.length; i++) { const d = Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]); len.push(d); all += d; } let d = k * all;
-  for (let i = 0; i < len.length; i++) { if (d <= len[i] || i === len.length - 1) { const q = len[i] ? Math.min(1, d / len[i]) : 0, [a, b] = [path[i], path[i + 1]]; return [a[0] + (b[0] - a[0]) * q, a[1] + (b[1] - a[1]) * q, b[0] - a[0], all]; } d -= len[i]; } return [...path[0], 1, all];
+  for (let i = 0; i < len.length; i++) { if (d <= len[i] || i === len.length - 1) { const q = len[i] ? Math.min(1, d / len[i]) : 0, [a, b] = [path[i], path[i + 1]]; return [a[0] + (b[0] - a[0]) * q, a[1] + (b[1] - a[1]) * q, b[0] - a[0], all, b[1] - a[1]]; } d -= len[i]; } return [...path[0], 1, all, 0];
 }
 const length = (p) => along(p, 1)[3];
 
@@ -88,19 +88,20 @@ export function paintOutpost(canvas, t, o, read = () => 0) {
     sites.forEach((p, i) => { const m = mats[i % mats.length], out = p[0] < MID ? -1 : 1, z = i === 2 || i === 3 ? 0.84 : 1; things.push([p[1] - 8, () => { shade(g, p[0] + out * 40, p[1] + 6, 62 * z, 0.45); for (const [dx, dy, r] of [[34, -10, -0.2], [62, 2, 0.15], [46, -28, 0.05]]) good(g, m, p[0] + out * dx * z, p[1] + dy * z, 46 * z, r); }]); });
     const tall = Math.min(104, see * 0.15);
     team.forEach((id, i) => {
-      const skin = o.skins?.[id], step = s * 7.5 + i * 1.7, size = tall * look(id).scale * 0.98; let x, y, dir = 1, load = null, work = 0, move = true;
+      const skin = o.skins?.[id], step = s * 7.5 + i * 1.7, size = tall * look(id).scale * 0.98; let x, y, dir = 1, dirY = 0, load = null, work = 0, move = true;
       if (i % 4 === 3) { // every fourth soldier walks the walls and keeps watch
-        const a = s * 0.16 + i * 1.9, rx = fw * 0.56, ry = 138; x = fort[0] + Math.cos(a) * rx; y = fort[1] - 64 + Math.sin(a) * ry; dir = -Math.sin(a);
+        const a = s * 0.16 + i * 1.9, rx = fw * 0.56, ry = 138; x = fort[0] + Math.cos(a) * rx; y = fort[1] - 64 + Math.sin(a) * ry; dir = -Math.sin(a) * rx; dirY = Math.cos(a) * ry;
       } else {
         const n = (i - Math.floor(i / 4)) % sites.length, site = sites[n], spread = ((i * 37) % 50) - 25, path = [store, ...WAYS[n].map((p) => [X(p[0]), p[1]]), [site[0] + (site[0] < MID ? 1 : -1) * 6, site[1]]].map(([a, b], j) => [a + spread * (j ? 0.7 : 1.4), b + ((i * 23) % 22) * (j ? 0.6 : 1)]), go = length(path) / 78, toil = 4.2, rest = 1.1, all = go * 2 + toil + rest, q = (s + i * 3.7) % all;
-        if (q < go) { [x, y, dir] = along(path, q / go); } else if (q < go + toil) { [x, y] = path.at(-1); move = false; work = q - go; dir = site[0] < MID ? -1 : 1; } else if (q < go * 2 + toil) { [x, y, dir] = along([...path].reverse(), (q - go - toil) / go); load = mats[n % mats.length]; } else { [x, y] = path[0]; move = false; dir = 1; }
+        if (q < go) { [x, y, dir, , dirY] = along(path, q / go); } else if (q < go + toil) { [x, y] = path.at(-1); move = false; work = q - go; dir = site[0] < MID ? -1 : 1; dirY = 0; } else if (q < go * 2 + toil) { [x, y, dir, , dirY] = along([...path].reverse(), (q - go - toil) / go); load = mats[n % mats.length]; } else { [x, y] = path[0]; move = false; dir = 1; dirY = 0; }
       }
       things.push([y, () => {
         const near = 0.78 + (y / H) * 0.32, hgt = size * near, hop = move ? Math.abs(Math.sin(step)) * hgt * 0.07 : 0, swing = work ? Math.sin(work * 6.4) : 0, flip = dir < 0; shade(g, x, y, hgt * 0.34, 0.5);
         if (move && Math.abs(Math.sin(step)) < 0.25) { g.globalAlpha = 0.22; const r = hgt * 0.16; g.drawImage(puff('196,164,112'), x - (flip ? -1 : 1) * hgt * 0.2 - r, y - r, r * 2, r * 2); g.globalAlpha = 1; }
         const rot = move ? Math.sin(step) * 0.075 + (flip ? -0.04 : 0.04) : work ? (flip ? -1 : 1) * Math.max(0, swing) * 0.24 : 0;
         if (load) good(g, load, x - (flip ? -1 : 1) * hgt * 0.3, y - hgt * 0.62 - hop, hgt * 0.52, rot * 1.5);
-        drawUnit(g, id, x, y - hop, hgt, { flip, rot, skin, t: s + i, sy: move ? 1 - Math.abs(Math.cos(step)) * 0.03 : 1 + Math.sin(s * 3 + i) * 0.01 });
+        const tv = stepTurn((canvas._tv ||= [])[i] ||= {}, facingToView(dir, dirY), ms, calm.matches);
+        drawUnit(g, id, x, y - hop, hgt, { view: tv.view, mirror: tv.mirror, flip, rot, skin, t: s + i, sx: tv.sx, sy: move ? 1 - Math.abs(Math.cos(step)) * 0.03 : 1 + Math.sin(s * 3 + i) * 0.01 });
         if (work && swing > 0.75) for (let c = 0; c < 4; c++) { const a = c * 1.5 + Math.floor(work * 2), r = (swing - 0.7) * hgt * 0.7; g.globalAlpha = 0.85; g.fillStyle = { wood: '#d9a25c', food: '#f4d268', gold: '#ffe07a', shards: '#9fd8ff' }[mats[(i - Math.floor(i / 4)) % sites.length % mats.length]] || '#d8d4cc'; g.fillRect(x + (flip ? -1 : 1) * hgt * 0.42 + Math.cos(a) * r, y - hgt * 0.24 - Math.abs(Math.sin(a)) * r, 4, 4); g.globalAlpha = 1; }
       }]);
     });

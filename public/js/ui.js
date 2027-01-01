@@ -1,6 +1,6 @@
 // Small DOM toolkit: icons, cards, toasts, modals, portraits.
 import * as D from '../shared/data.js';
-import { drawPortrait, onArt } from './art.js';
+import { drawPortrait, onArt, TURN_ANGLES, stepTurn } from './art.js';
 import { drawKeep, drawTown, KEEP } from './bases.js';
 import { $, $$, esc, num, calm } from './dom.js';
 import { icon } from './icons.js';
@@ -51,8 +51,27 @@ export function hydrate(root = document) {
       const g = cv.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h);
       if (cv.dataset.base) { const b = JSON.parse(cv.dataset.base), [, , bw, bh] = KEEP[b.tier].box, pw = Math.min(w * 0.98, (h * (b.flag ? 0.76 : 0.86) * bw) / bh); drawKeep(g, b, w / 2, h / 2 + (pw * bh) / bw / 2 + h * (b.flag ? 0.1 : 0.05), pw, { t, flagW: pw * 0.17 }); }
       if (cv.dataset.town) drawTown(g, JSON.parse(cv.dataset.town), w, h, t);
-      if (cv.dataset.unit) drawPortrait(g, cv.dataset.unit, w, h, { skin: cv.dataset.skin, t });
+      if (cv.dataset.unit) {
+        const idx = cv.dataset.turn != null ? (((+cv.dataset.turn % TURN_ANGLES.length) + TURN_ANGLES.length) % TURN_ANGLES.length) : 0;
+        const ang = TURN_ANGLES[idx], tv = cv.dataset.turn != null ? stepTurn(cv, ang, performance.now(), calm.matches) : { view: 'front', mirror: false, sx: 1 };
+        drawPortrait(g, cv.dataset.unit, w, h, { skin: cv.dataset.skin, t, view: tv.view, mirror: tv.mirror, sx: tv.sx });
+      }
     };
+    if (cv.dataset.turn != null) {
+      const wrap = cv.closest('.dpic'), lbl = wrap && $('.tlbl', wrap);
+      const spin = (delta) => {
+        const n = TURN_ANGLES.length, idx = (((+(cv.dataset.turn || 0) + delta) % n) + n) % n;
+        cv.dataset.turn = String(idx);
+        if (lbl) lbl.textContent = TURN_ANGLES[idx].label;
+        draw(performance.now() / 1000);
+      };
+      if (wrap) for (const b of $$('[data-turn-dir]', wrap)) b.addEventListener('click', (e) => { e.stopPropagation(); spin(Number(b.dataset.turnDir) || 1); });
+      let dragX = null;
+      cv.addEventListener('pointerdown', (e) => { dragX = e.clientX; cv.setPointerCapture?.(e.pointerId); });
+      cv.addEventListener('pointermove', (e) => { if (dragX == null) return; const dx = e.clientX - dragX; if (Math.abs(dx) >= 34) { spin(dx > 0 ? 1 : -1); dragX = e.clientX; } });
+      const endDrag = () => { dragX = null; };
+      cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
+    }
     draw(0.6); cv._draw = draw;
     if (cv.classList.contains('live')) live.add(cv);
   }

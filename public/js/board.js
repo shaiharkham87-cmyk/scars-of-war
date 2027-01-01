@@ -1,6 +1,6 @@
 // The tactical battlefield: layout, painted ground, weather, and unit/effect drawing. No rules live here.
 import * as D from '../shared/data.js';
-import { drawUnit, look, img, relief } from './art.js';
+import { drawUnit, look, img, relief, facingToView, stepTurn } from './art.js';
 import { drawKeep, waveFlag, puff, woundAt, Collapse, KEEP } from './bases.js';
 import { COLLAPSE } from './anim.js';
 import { Sky } from './weather.js';
@@ -132,7 +132,8 @@ export class Board {
     if (isU && !e.dying) { g.strokeStyle = color; g.lineWidth = selected ? 3.4 : 2; g.beginPath(); g.ellipse(e.x, y, h * 0.31, h * 0.115, 0, 0, TAU); g.stroke(); if (selected) { g.strokeStyle = '#fff6c9'; g.lineWidth = 2; g.beginPath(); g.ellipse(e.x, y, h * 0.38 + Math.sin(t * 6) * 2, h * 0.155, 0, 0, TAU); g.stroke(); } }
     if (isU) {
       if (P.glow > 0.01) { g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = P.glow * 0.62 * P.alpha; const q = h * (0.62 + Math.sin(t * 14) * 0.03); g.drawImage(puff(e.tone || '150,200,255'), x - q, by - h * 0.45 - q, q * 2, q * 2); g.restore(); }
-      drawUnit(g, e.u, x, by + s * 0.02, h, { lit: true, pitch: e.pitch || 0, skin: e.sk, flip: side < 0, flash: P.flash, hurt: P.hurt, alpha: P.alpha, rot: P.rot * side, sx: P.sx * slim, sy: P.sy, bend: P.bend, t });
+      const fv = facingToView(e.facingX ?? (ally ? 1 : -1), e.facingY ?? (this.tall ? (ally ? -1 : 1) : 0)), tv = stepTurn(e, fv, t * 1000);
+      drawUnit(g, e.u, x, by + s * 0.02, h, { lit: true, view: tv.view, mirror: tv.mirror, pitch: e.pitch || 0, skin: e.sk, flip: side < 0, flash: P.flash, hurt: P.hurt, alpha: P.alpha, rot: P.rot * side, sx: P.sx * slim * tv.sx, sy: P.sy, bend: P.bend, t });
       if (e.sl) { g.globalAlpha = 0.5; g.strokeStyle = '#a7e4ff'; g.lineWidth = 2.500; g.setLineDash([4, 4]); g.beginPath(); g.ellipse(e.x, y, h * 0.38, h * 0.15, t, 0, TAU); g.stroke(); g.setLineDash([]); g.globalAlpha = 1; }
       if (e.sh && !e.dying) this.dome(x, by - h * 0.42, h * 0.4, h * 0.5, t + e.id, 0.8);
     } else {

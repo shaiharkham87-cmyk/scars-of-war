@@ -1,6 +1,8 @@
 // Character art. Every soldier and boss is a pre-rendered PNG; this module loads, tints, and draws them.
 import * as D from '../shared/data.js';
 import { warp } from './anim.js';
+import { facingToView, viewSrc, hasMultiView, MULTI_VIEWS, TURN_ANGLES, stepTurn } from '../shared/view.js';
+export { facingToView, viewSrc, hasMultiView, MULTI_VIEWS, TURN_ANGLES, stepTurn };
 
 const imgs = new Map(), variants = new Map(), waiting = new Set();
 /** Call `f` whenever a new picture finishes loading. */
@@ -50,18 +52,28 @@ function solid(base) {
   g.putImageData(im, 0, 0); return c;
 }
 /** A cached recoloured copy: skins shift the costume colours, and `mode` washes it white or red after a hit, in fifths ("flash:3"). */
-function variant(id, skin, mode) {
-  const L = look(id), file = img(L.src);
-  if (!file.ok) return null;
-  let base = file; if (L.solid) { base = variants.get(L.src); if (!base) variants.set(L.src, (base = solid(file))); }
+function resolveBase(id, view = 'front') {
+  const L = look(id);
+  if (view && view !== 'front' && hasMultiView(L.src)) {
+    const vsrc = viewSrc(L.src, view), vf = img(vsrc);
+    if (vf.ok) return { file: vf, src: vsrc, realView: true, L };
+  }
+  const f = img(L.src);
+  return f.ok ? { file: f, src: L.src, realView: false, L } : null;
+}
+function variant(id, skin, mode, view = 'front') {
+  const r = resolveBase(id, view);
+  if (!r) return null;
+  const { file, src, realView, L } = r;
+  let base = file; if (L.solid && !realView) { base = variants.get(src); if (!base) variants.set(src, (base = solid(file))); }
   const tint = skin ? SKIN_TINT(skin) : L.tint;
   if (!tint && !mode) return base;
-  const key = `${L.src}|${tint}|${skin}|${mode || ''}`;
+  const key = `${src}|${tint}|${skin}|${mode || ''}`;
   let c = variants.get(key);
   if (!c) {
     c = document.createElement('canvas'); c.width = file.naturalWidth; c.height = file.naturalHeight;
     const g = c.getContext('2d'); g.drawImage(base, 0, 0);
-    if (mode) { const [how, step] = mode.split(':'); g.drawImage(variant(id, skin), 0, 0); g.globalCompositeOperation = 'source-atop'; g.globalAlpha = step / 5; g.fillStyle = how === 'hurt' ? '#ff2a1a' : '#fff'; g.fillRect(0, 0, c.width, c.height); } else {
+    if (mode) { const [how, step] = mode.split(':'); g.drawImage(variant(id, skin, null, view), 0, 0); g.globalCompositeOperation = 'source-atop'; g.globalAlpha = step / 5; g.fillStyle = how === 'hurt' ? '#ff2a1a' : '#fff'; g.fillRect(0, 0, c.width, c.height); } else {
       g.globalCompositeOperation = 'color'; g.globalAlpha = skin ? 0.72 : 0.62; g.fillStyle = tint; g.fillRect(0, 0, c.width, c.height);
       if (skin) { const t = D.SKINS[skin].pal.trim || '#fff', G = g.createLinearGradient(0, 0, 0, c.height); G.addColorStop(0, t); G.addColorStop(0.6, 'rgba(0,0,0,0)'); g.globalCompositeOperation = 'soft-light'; g.globalAlpha = 0.7; g.fillStyle = G; g.fillRect(0, 0, c.width, c.height); }
       g.globalAlpha = 1; g.globalCompositeOperation = 'destination-in'; g.drawImage(base, 0, 0); // restore the clean outline
@@ -100,8 +112,12 @@ export const preload = (ids) => Promise.race([Promise.all(ids.map((id) => { cons
  * o: { lit (stand in the battlefield's light), pitch -1..1 (see relief()), skin, flip, flash 0..1, hurt 0..1 (the red that follows the white), alpha, rot, sx, sy, t, bend (see warp() in anim.js) }
  */
 export function drawUnit(g, id, x, y, h, o = {}) {
-  let pic = variant(id, o.skin); if (!pic) return false; const left = !!look(id).left, mirror = !o.flip === left, bend = o.bend; // some beasts were painted facing left
-  if (o.lit) pic = relief(pic, `${id}|${o.skin || ''}`, mirror, Math.round(o.pitch || 0));
+  const reqView = o.view || 'front', res = resolveBase(id, reqView);
+  if (!res) return false;
+  let pic = variant(id, o.skin, null, reqView); if (!pic) return false;
+  const left = !!res.L.left, realView = res.realView, mirror = realView ? (o.mirror != null ? !!o.mirror : !!o.flip) : (!o.flip === left), bend = o.bend;
+  const relPitch = realView ? (reqView === 'back' ? -1 : 0) : Math.round(o.pitch || 0);
+  if (o.lit) pic = relief(pic, `${id}|${o.skin || ''}|${realView ? reqView : 'front'}`, mirror, relPitch);
   const aura = o.skin && AURA[D.SKINS[o.skin]?.aura];
   g.save(); g.translate(x, y);
   if (aura) {
@@ -113,14 +129,14 @@ export function drawUnit(g, id, x, y, h, o = {}) {
   if (o.pitch) g.transform(1, 0, o.pitch * (o.flip ? 0.05 : -0.05), 1 - Math.abs(o.pitch) * 0.035, 0, 0); // walking toward us or away tips the whole figure a little
   g.scale((mirror ? -1 : 1) * (o.sx || 1), o.sy || 1);
   g.imageSmoothingQuality = 'high';
-  const how = o.flash > 0.1 ? 'flash' : o.hurt > 0.1 ? 'hurt' : null, p = how ? variant(id, o.skin, `${how}:${Math.ceil(o[how] * 5)}`) : pic; // the wash is part of the picture, so the bands of a bent figure never show
-  if (bend && (o.alpha ?? 1) > 0.99) warp(g, p, h, bend, left ? -1 : 1, (o.pitch || 0) * 0.13); else g.drawImage(p, -h / 2, -h * 0.965, h, h); // art sits about 3.5% above the bottom edge
+  const how = o.flash > 0.1 ? 'flash' : o.hurt > 0.1 ? 'hurt' : null, p = how ? variant(id, o.skin, `${how}:${Math.ceil(o[how] * 5)}`, reqView) : pic; // the wash is part of the picture, so the bands of a bent figure never show
+  if (bend && (o.alpha ?? 1) > 0.99) warp(g, p, h, bend, (!realView && left) ? -1 : 1, (o.pitch || 0) * 0.13); else g.drawImage(p, -h / 2, -h * 0.965, h, h); // art sits about 3.5% above the bottom edge
   g.restore();
   return true;
 }
 /** Fill a card or portrait canvas. */
-export function drawPortrait(g, id, w, h, { skin, t = 0 } = {}) {
+export function drawPortrait(g, id, w, h, { skin, t = 0, view = 'front', mirror = false, sx = 1 } = {}) {
   const s = Math.min(w, h) * 0.97, y = h / 2 + s / 2;
   const S = g.createRadialGradient(0, 0, 0, 0, 0, s * 0.38); S.addColorStop(0, 'rgba(4,6,12,.62)'); S.addColorStop(1, 'rgba(4,6,12,0)'); g.save(); g.translate(w / 2, y - s * 0.045); g.scale(1, 0.2); g.fillStyle = S; g.fillRect(-s, -s, s * 2, s * 2); g.restore();
-  drawUnit(g, id, w / 2, y - s * 0.01 - Math.abs(Math.sin(t * 1.7)) * s * 0.012, s, { skin, t, sy: 1 + Math.sin(t * 3.4) * 0.008 });
+  drawUnit(g, id, w / 2, y - s * 0.01 - Math.abs(Math.sin(t * 1.7)) * s * 0.012, s, { skin, t, view, mirror, flip: mirror, sx, sy: 1 + Math.sin(t * 3.4) * 0.008 });
 }

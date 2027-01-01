@@ -264,7 +264,7 @@ function queueTick() {
     else if (now - x.at >= D.MATCH_WAIT_MS) start(x.key === 'duel' ? [x] : queue.filter((y) => y.key === x.key));
     else tell(x);
   }
-  for (const c of [...calls.values()]) if (now >= c.until) startWar(c);
+  for (const c of [...calls.values()]) if (now >= c.until) { if (c.canDecline && !c.accepted) cancelWar(c, 'War challenge expired'); else startWar(c); }
 }
 
 /* -------------------------------------------------------------------- war */
@@ -280,11 +280,17 @@ function checkWar(p, id) {
   const a = AL.of(p);
   if (a && a.members.some((m) => m.pid === e.owner)) fail('You cannot declare war on a member of your own alliance');
   if (DP.allied(mine, e)) fail('You are allied with this empire. End the alliance before you declare war.');
-  if (WO.levelOf(e) <= WO.levelOf(mine)) fail('You can only declare war on a higher-level Flag');
   if (!WO.borders(p, e.id)) fail("Not bordering your or your allies' land");
   const wait = (e.shields[mine.id] || 0) - Date.now();
   if (wait > 0) fail(`You fought them recently. Try again in ${Math.ceil(wait / 60000)} minutes.`);
   return [mine, e];
+}
+const warCanDecline = (me, e) => !e.ai && WO.levelOf(me) >= WO.levelOf(e);
+const isDefenderMember = (e, pid) => e && !e.ai && (e.owner === pid || e.members.some((m) => m.pid === pid));
+function cancelWar(c, reason) {
+  calls.delete(c.id);
+  const targets = new Set([c.by, ...(c.ok?.[0] || []), ...(c.ok?.[1] || []), ...c.sides[0], ...c.sides[1]]);
+  for (const pid of targets) H.send(pid, { t: 'war_off', reason });
 }
 function startWar(c) {
   calls.delete(c.id);
@@ -356,30 +362,57 @@ export const actions = {
   strike_solo(p) { idle(p); const a = AL.of(p) || fail('Join an alliance first'); if (!a.target) fail('Your alliance has no target yet'); announce(strike([p.pid], 1)); },
 
   /* war */
-  war_info(p, { id }) { const e = WO.empire(id) || fail('That Flag no longer exists'); let why = ''; try { WO.ready(p); checkWar(p, id); } catch (x) { why = x.message; } return { ...WO.pub(e), max: warMax(e), why }; },
+  war_info(p, { id }) { const e = WO.empire(id) || fail('That Flag no longer exists'); let why = ''; try { WO.ready(p); checkWar(p, id); } catch (x) { why = x.message; } return { ...WO.pub(e), max: warMax(e), why, canDecline: warCanDecline(WO.empireOf(p), e) }; },
   war_declare(p, { target, wager, rally }) {
     idle(p); const [me, e] = checkWar(p, target), stake = readStake(p, wager, { war: true }), max = warMax(e)[stake.type === 'mats' ? stake.mat : stake.type];
     if (stake.amount > max) fail(max > 0 ? `${e.name} can only be made to stake ${max}` : `${e.name} has nothing like that to lose. Pick another wager.`);
+    const canDecline = warCanDecline(me, e);
+    const free = (pid) => H.online.has(pid) && !inBattle(pid);
+    if (canDecline && ![e.owner, ...e.members.map((m) => m.pid)].some((pid) => free(pid))) {
+      fail('That Flag is offline and cannot accept or decline your challenge right now');
+    }
     dequeue(p.pid);
-    const c = { id: newId('w_'), by: p.pid, target: e.id, stake, sides: [[p.pid], []], until: Date.now() + RALLY_MS };
-    if (!rally) { const r = startWar(c); if (!r) fail('The war could not start'); return { started: true }; }
+    const c = { id: newId('w_'), by: p.pid, target: e.id, stake, sides: [[p.pid], []], until: Date.now() + RALLY_MS, canDecline, accepted: false };
+    if (!rally && !canDecline) { const r = startWar(c); if (!r) fail('The war could not start'); return { started: true, canDecline: false }; }
     calls.set(c.id, c);
     const ring = (q, side) => { const a = q && AL.of(q), f = side ? e : me; return new Set([...(a?.members || []), ...f.members, ...DP.friendsOf(f, side ? me : e).flatMap((x) => x.members)].map((m) => m.pid)); };
-    const msg = { t: 'war_call', id: c.id, attacker: me.name, defender: e.name, flagA: WO.flagRef(me), flagD: WO.flagRef(e), stake, left: RALLY_MS };
+    const msg = { t: 'war_call', id: c.id, attacker: me.name, defender: e.name, flagA: WO.flagRef(me), flagD: WO.flagRef(e), stake, left: RALLY_MS, canDecline };
     const A = ring(p, 0), B = ring(P(e.owner), 1);
     for (const pid of A) if (pid !== p.pid && !B.has(pid)) H.send(pid, { ...msg, side: 0 });
-    for (const pid of B) if (pid !== p.pid && !A.has(pid)) H.send(pid, { ...msg, side: 1, lead: pid === e.owner });
+    for (const pid of B) if (pid !== p.pid && !A.has(pid)) H.send(pid, { ...msg, side: 1, lead: isDefenderMember(e, pid) });
     c.ok = [A, B]; H.send(p.pid, { ...msg, side: 0, lead: true });
-    return { started: false, id: c.id };
+    return { started: false, id: c.id, canDecline };
+  },
+  war_accept(p, { id }) {
+    idle(p); const c = calls.get(String(id)) || fail('That war has already begun');
+    if (!c.canDecline) fail('This war does not need acceptance');
+    const e = WO.empire(c.target);
+    if (!isDefenderMember(e, p.pid)) fail('Only the defending Flag can accept');
+    c.accepted = true;
+    startWar(c);
+    return { accepted: true };
+  },
+  war_decline(p, { id }) {
+    const c = calls.get(String(id)) || fail('That war has already begun');
+    if (!c.canDecline) fail('You cannot decline a war from a lower-level Flag');
+    const e = WO.empire(c.target);
+    if (!isDefenderMember(e, p.pid)) fail('Only the defending Flag can decline');
+    cancelWar(c, `${e.name} declined the war`);
+    return { declined: true };
   },
   war_join(p, { id }) {
     idle(p); const c = calls.get(String(id)) || fail('That war has already begun');
     const side = c.ok[0].has(p.pid) ? 0 : c.ok[1].has(p.pid) ? 1 : fail('You are not part of this war');
     if (!c.sides[side].includes(p.pid)) { if (c.sides[side].length >= 2) fail('That side is already full'); c.sides[side].push(p.pid); dequeue(p.pid); }
     H.send(c.by, { t: 'war_joined', name: p.name, side });
-    if (c.sides[0].length >= 2 && (c.sides[1].length >= 2 || WO.empire(c.target)?.ai)) startWar(c);
+    if (!c.canDecline && c.sides[0].length >= 2 && (c.sides[1].length >= 2 || WO.empire(c.target)?.ai)) startWar(c);
   },
-  war_now(p, { id }) { const c = calls.get(String(id)); if (!c || c.by !== p.pid) fail('No war call is waiting'); startWar(c); },
+  war_now(p, { id }) {
+    const c = calls.get(String(id));
+    if (!c || c.by !== p.pid) fail('No war call is waiting');
+    if (c.canDecline && !c.accepted) fail('Waiting for the defender to accept or decline');
+    startWar(c);
+  },
 
   /* orders */
   deploy(p, { unit, c, r }) { const [room, i] = mine(p), e = room.sim.deploy(i, String(unit), Number(c), Number(r)); if (e) fail(e); order(room, i, 'deploy'); },

@@ -164,13 +164,13 @@ const war = async () => {
   S = await linkBorders(S, PORT + 3, 'war', { FAST_BATTLE: '1' }, [['e_raider', 'e_sleeper'], ['e_raider', 'e_awake']]);
   const [r, aw, fr] = await Promise.all(['Raider', 'Awake', 'Friend'].map(S.as)), wager = { type: 'mats', mat: 'stone', amount: 100 };
   await check('5. War: an offline defender cannot refuse, and AI defends with their real army and damaged base', async () => {
-    await r.no('war_declare', { target: 'e_small', wager }, /higher-level/); await r.no('war_declare', { target: 'e_sleeper', wager: { type: 'friendly' } }, /stake/); await r.no('war_declare', { target: 'e_sleeper', wager: { type: 'mats', mat: 'stone', amount: 500 } }, /only be made to stake/);
+    await r.no('war_declare', { target: 'e_small', wager }, /Not bordering your or your allies' land/); await r.no('war_declare', { target: 'e_sleeper', wager: { type: 'friendly' } }, /stake/); await r.no('war_declare', { target: 'e_sleeper', wager: { type: 'mats', mat: 'stone', amount: 500 } }, /only be made to stake/);
     await r.act('war_declare', { target: 'e_sleeper', wager }); const s = await r.wait('match_start'); assert.equal(s.kind, 'war'); assert.equal(s.players[1].name, 'Sleeper'); assert.ok(s.players[1].ai); assert.equal(s.bases[1].tier, 2); assert.equal(s.st.bases[1].hp, 1900, 'real, already damaged base HP'); const e = await r.play(); assert.equal(e.win, true, e.reason);
     await sleep(60); assert.equal(r.profile.mats.stone, 700 + (e.result.reward.stone || 0)); await r.no('war_declare', { target: 'e_sleeper', wager }, /recently/); const z = await S.as('Sleeper'); assert.equal(z.profile.mats.stone, 500); assert.ok(z.profile.flag.base.hp < 1900, `base stayed damaged: ${z.profile.flag.base.hp}`); assert.match(JSON.stringify(z.profile.flag.log), /war/); z.close();
   });
   await check('5. War: an online defender is alerted at once and has no way to refuse, and allies can join', async () => {
     const { id } = await r.act('al_create', { name: 'Raid Pact', tag: 'RAID', emblem: 'wolf' }); await fr.act('al_join', { id }); r.mark(); await r.act('war_declare', { target: 'e_awake', wager, rally: true }); const [call, ally] = await Promise.all([aw.wait('war_call'), fr.wait('war_call')]); assert.equal(call.side, 1); assert.equal(call.attacker, 'Raiders'); assert.equal(ally.side, 0);
-    for (const a of ['war_refuse', 'war_cancel', 'war_decline']) await aw.no(a, { id: call.id }, /Unknown/); await fr.act('war_join', { id: call.id }); await r.act('war_now', { id: call.id }); const ss = await Promise.all([r, aw, fr].map((c) => c.wait('match_start'))); assert.equal(new Set(ss.map((s) => s.room)).size, 1); assert.deepEqual(ss.map((s) => s.team), [0, 1, 0]); assert.equal(ss[1].war.defending, true); assert.equal(ss[0].mode, '2v2');
+    for (const a of ['war_refuse', 'war_cancel']) await aw.no(a, { id: call.id }, /Unknown/); await aw.no('war_decline', { id: call.id }, /cannot decline/); await fr.act('war_join', { id: call.id }); await r.act('war_now', { id: call.id }); const ss = await Promise.all([r, aw, fr].map((c) => c.wait('match_start'))); assert.equal(new Set(ss.map((s) => s.room)).size, 1); assert.deepEqual(ss.map((s) => s.team), [0, 1, 0]); assert.equal(ss[1].war.defending, true); assert.equal(ss[0].mode, '2v2');
     await aw.act('surrender'); const e = await r.wait('match_end'); assert.ok(e.win); await aw.until((p) => p.mats.stone >= 500 && p.mats.stone < 600, 'stake lost');
   });
   for (const c of [r, aw, fr]) c.close(); await halt(S);
@@ -674,11 +674,67 @@ const bordering = async () => {
   });
 };
 
+const warlevels = async () => {
+  let S = await boot(PORT + 27, 'warlevels', { FAST_BATTLE: '1' }, {
+    High: { ...strong, flag: 'High Crown', xp: 900, mats: mats(600) },
+    EqA: { ...strong, flag: 'Equal One', xp: 900, mats: mats(600) },
+    Low: { ...strong, flag: 'Low Shire', mats: mats(600) },
+  });
+  S = await linkBorders(S, PORT + 27, 'warlevels', { FAST_BATTLE: '1' }, [['e_high', 'e_low'], ['e_high', 'e_eqa']]);
+  await check('19. War level rules: higher defender cannot decline; higher/equal declarer allows Accept or Decline with no penalty', async () => {
+    const [hi, eq, lo] = await Promise.all(['High', 'EqA', 'Low'].map(S.as));
+    const wager = { type: 'mats', mat: 'stone', amount: 25 };
+    // A) Declarer higher level than defender -> defender gets Accept/Decline; declining cancels with no penalty
+    const infoLow = await hi.act('war_info', { id: 'e_low' });
+    assert.equal(infoLow.canDecline, true, 'lower-level defender can decline');
+    hi.mark(); lo.mark();
+    const res1 = await hi.act('war_declare', { target: 'e_low', wager });
+    assert.equal(res1.started, false); assert.equal(res1.canDecline, true);
+    const call1 = await lo.wait('war_call');
+    assert.equal(call1.canDecline, true); assert.equal(call1.side, 1); assert.equal(call1.lead, true);
+    await hi.no('war_now', { id: res1.id }, /Waiting for the defender/);
+    await lo.act('war_decline', { id: call1.id });
+    await hi.wait('war_off');
+    assert.equal(lo.profile.mats.stone, 600, 'no penalty on decline');
+    assert.equal(hi.profile.mats.stone, 600, 'attacker keeps stake on decline');
+    // B) Equal levels -> defender gets Accept/Decline, can decline (no penalty) OR accept
+    const infoEq = await hi.act('war_info', { id: 'e_eqa' });
+    assert.equal(infoEq.canDecline, true, 'equal-level defender can decline');
+    hi.mark(); eq.mark();
+    const res2 = await hi.act('war_declare', { target: 'e_eqa', wager });
+    const call2 = await eq.wait('war_call');
+    assert.equal(call2.canDecline, true);
+    await eq.act('war_decline', { id: call2.id });
+    await hi.wait('war_off');
+    hi.mark(); eq.mark();
+    const res3 = await hi.act('war_declare', { target: 'e_eqa', wager });
+    const call3 = await eq.wait('war_call');
+    await eq.act('war_accept', { id: call3.id });
+    const [mHi, mEq] = await Promise.all([hi.wait('match_start'), eq.wait('match_start')]);
+    assert.equal(mHi.kind, 'war'); assert.equal(mEq.war.defending, true);
+    await eq.act('surrender'); await hi.wait('match_end'); await sleep(50);
+    // C) Defender higher level than declarer -> defender CANNOT decline
+    const infoHi = await lo.act('war_info', { id: 'e_high' });
+    assert.equal(infoHi.canDecline, false, 'higher-level defender cannot decline');
+    lo.mark(); hi.mark();
+    const res4 = await lo.act('war_declare', { target: 'e_high', wager, rally: true });
+    assert.equal(res4.canDecline, false);
+    const call4 = await hi.wait('war_call');
+    assert.equal(call4.canDecline, false);
+    await hi.no('war_decline', { id: call4.id }, /cannot decline/);
+    await lo.act('war_now', { id: res4.id });
+    await Promise.all([lo.wait('match_start'), hi.wait('match_start')]);
+    await lo.act('surrender'); await hi.wait('match_end');
+    for (const x of [hi, eq, lo]) x.close();
+  });
+  await halt(S);
+};
+
 let code = 0;
 console.log('Scars Of War verification');
 // Every group has its own server and data folder, so they run side by side. Name some groups to run only those: node test/verify.js world setup
 const only = process.argv.slice(2);
-for (const r of await Promise.allSettled([content, setup, rules, war, engine, battle, seasons, terrain, world, filter, chat, shop, stripe, saves, migrate, timing, allies, dev, slots, perks, forts, roster, territories, landwar, bordering].filter((f) => !only.length || only.includes(f.name)).map((f) => f()))) if (r.status === 'rejected') { code = 1; console.error('\nFAILED', r.reason.stack || r.reason); }
+for (const r of await Promise.allSettled([content, setup, rules, war, engine, battle, seasons, terrain, world, filter, chat, shop, stripe, saves, migrate, timing, allies, dev, slots, perks, forts, roster, territories, landwar, bordering, warlevels].filter((f) => !only.length || only.includes(f.name)).map((f) => f()))) if (r.status === 'rejected') { code = 1; console.error('\nFAILED', r.reason.stack || r.reason); }
 const errs = procs.map((p) => p.log).join('').split('\n').filter((l) => /^\[(ws|room|http|db|queue|world)\]|Error/.test(l)); if (errs.length) { code = 1; console.error('\nServer errors:', errs.slice(0, 12).join('\n')); }
 for (const c of clients) c.ws?.terminate();
 await Promise.all(procs.map(halt)); fs.rmSync(TMP, { recursive: true, force: true });

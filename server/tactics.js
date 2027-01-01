@@ -1,6 +1,7 @@
 // The turn-based battle engine. Deterministic: no dice, so every exchange can be planned like chess.
-// A round is: one side plans, the other side plans, then resolve() plays everything out and returns
-// an event list the client animates. All positions are [column, row] on a 10x5 board.
+// Battles run like chess: nextTurn() hands the turn to one seat, which takes a single action (deploy, build, or
+// command one unit to attack, defend, or advance) or passes. A round is one turn for every seat and the boss.
+// Everything that happens is written to an event list the client animates. Positions are [column, row] on a 10x5 board.
 import * as D from '../public/shared/data.js';
 
 const { COLS, ROWS } = D;
@@ -8,6 +9,7 @@ const key = (c, r) => c * ROWS + r;
 const inside = (c, r) => c >= 0 && c < COLS && r >= 0 && r < ROWS;
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const SPLASH = 0.6;
+export const BOSS = -1; // the boss's place in the turn order
 /** Strength of a soldier's perk as a fraction, or 0 when this is another soldier or the perk is locked. */
 const perk = (e, id) => (e && e.unit === id && e.pk >= 0 ? D.PERKS[id].v[e.pk] / 100 : 0);
 
@@ -17,19 +19,21 @@ export class Tactics {
    *   perks: { unitId: tier } from D.perkTier, worked out by the server. Missing or -1 means locked.
    * bases:   [{ tier, lvl, max, hp, castle }, same | null for boss fights]
    */
-  constructor({ players, bases, boss = null, weather, mode = '1v1', bossHpMul = 1, rounds }) {
-    Object.assign(this, { players, bases, weather, mode, bossId: boss, round: 0, seq: 1, over: null, ev: [], marks: [], fuses: [], ents: new Map() });
+  constructor({ players, bases, boss = null, weather, mode = '1v1', bossHpMul = 1, rounds, seed = (Math.random() * 2 ** 32) >>> 0 }) {
+    this.seed = seed; // the rules use no dice; AI commanders draw on this, so a battle with the same seed and orders replays exactly
+    Object.assign(this, { players, bases, weather, mode, bossId: boss, round: 0, turn: null, queue: [], seq: 1, over: null, ev: [], marks: [], fuses: [], ents: new Map() });
     this.maxRounds = rounds || (boss ? D.BOSS_ROUNDS : D.MAX_ROUNDS);
-    for (const p of players) Object.assign(p, { cp: 0, used: [], stats: { deploys: 0, kills: 0, damage: 0, healed: 0, crafts: 0, structures: 0, baseDamage: 0 } });
+    for (const p of players) Object.assign(p, { cp: 0, stats: { deploys: 0, kills: 0, damage: 0, healed: 0, crafts: 0, structures: 0, baseDamage: 0 } });
     for (const b of bases) if (b) { b.start = b.hp; b.def = D.fortOf(b).def; }
     if (boss) {
       const b = D.bossById(boss), fx = D.weatherFx(weather, {}, true);
       this.bossDef = b; this.phase = 1;
       this.boss = this.add({ k: 'u', boss: true, unit: b.id, team: 1, seat: -1, c: COLS - 2, r: 2, hp: Math.round(b.hp * bossHpMul), atk: Math.round((b.dmg / b.int) * 3 * fx.dmg), mv: 0, rng: b.rng <= 3.2 ? 2 : 3, fly: !!b.fly, strat: 'advance', sh: 0, slow: 0, grow: 0, lvl: b.lvl });
       this.boss.max = this.boss.hp;
-      this.timers = new Map();
+      this.timers = new Map(); this.beat = 0; this.cast = false;
     }
   }
+  random() { let t = (this.seed = (this.seed + 0x6d2b79f5) | 0); t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32; }
   add(e) { e.id = this.seq++; e.max ??= e.hp; this.ents.set(e.id, e); return e; }
 
   /* ------------------------------------------------------------- queries */
@@ -58,14 +62,13 @@ export class Tactics {
     if (!p || !p.deck.includes(unit)) return 'That soldier is not in your deck';
     if (!Number.isInteger(c) || !Number.isInteger(r) || !inside(c, r) || !D.inZone(p.team, c)) return 'Deploy on your own side of the river';
     if (this.at(c, r)) return 'That tile is taken';
-    if (p.used.includes(unit)) return 'Each soldier can be deployed once per turn';
     if (p.stock && this.fielded(seat, unit) >= (p.stock[unit] || 0)) return p.stock[unit] ? `All ${p.stock[unit]} of your free ${u.name} are already on the field` : `Every ${u.name} is stationed in a territory. Nobody is free to take the field`;
     if (p.cp < u.cost) return `You need ${u.cost - p.cp} more Command Points`;
     if (this.units(p.team).filter((e) => e.seat === seat && !e.guard && !D.UNITS[e.unit].token).length >= D.UNIT_CAP) return `You can field ${D.UNIT_CAP} units at once`;
-    p.cp -= u.cost; p.used.push(unit); p.stats.deploys++;
+    p.cp -= u.cost; p.stats.deploys++;
     const e = this.spawn(unit, p.team, seat, c, r, p.levels[unit] || 1, p.forge, p.skins?.[unit], p.perks?.[unit]), kennel = perk(e, 'houndmaster');
-    e.fresh = true; e.kids = [];
-    if (u.withUnits) for (let i = 0; i < u.withUnits.n + (kennel ? 1 : 0); i++) { const s = this.near(c, r, p.team, false); if (s) { const k = this.spawn(u.withUnits.unit, p.team, seat, s[0], s[1], e.lvl, p.forge); hearten(k, kennel); k.fresh = true; k.kid = true; e.kids.push(k.id); } }
+    this.born(e);
+    if (u.withUnits) for (let i = 0; i < u.withUnits.n + (kennel ? 1 : 0); i++) { const s = this.near(c, r, p.team, false); if (s) { const k = this.spawn(u.withUnits.unit, p.team, seat, s[0], s[1], e.lvl, p.forge); hearten(k, kennel); k.kid = true; this.born(k); } }
     return null;
   }
   spawn(unit, team, seat, c, r, lvl = 1, forge = 1, skin, pk = -1) {
@@ -73,6 +76,7 @@ export class Tactics {
     const coats = unit === 'quiltcoat' && pk >= 0 ? Math.round(s.hp * D.PERKS[unit].v[pk] / 100) : 0;
     return this.add({ k: 'u', unit, team, seat, c, r, hp: s.hp, atk: s.dmg, heal: s.heal, mv: t.move + (unit === 'kestrel' && pk >= 0 ? 1 : 0), rng: t.range, fly: u.fly, strat: u.targets === 'tower' ? 'siege' : 'advance', tgt: null, sh: coats, slow: 0, grow: 0, first: !!u.firstStrike, lvl, skin: skin || undefined, pk: D.PERKS[unit] && pk >= 0 ? pk : -1, age: 0 });
   }
+  /** A standing order for resolve(). Battles use command() instead. */
   strategy(seat, id, strat, target) {
     const e = this.ents.get(Number(id));
     if (!e || e.k !== 'u' || e.hp <= 0 || e.seat !== seat) return 'Pick one of your own units';
@@ -103,28 +107,146 @@ export class Tactics {
   build(seat, kind, c, r) {
     const p = this.players[seat], S = D.STRUCTURES[kind], lvl = Math.max(1, D.deckLevel(p.deck.map((id) => p.levels[id] || 1))), m = D.lvlMul(lvl);
     p.stats.crafts++;
-    return this.add({ k: 's', kind, team: p.team, seat, c: kind === 'bridge' ? D.RIVER[0] : c, r, hp: Math.round(S.hp * m * D.wallsMul(p.walls || 1)), atk: Math.round((S.dmg || 0) * m), lvl: Math.round(lvl), fresh: true });
-  }
-  /** Take back something placed this turn. Returns the removed entity, or an error string. */
-  recall(seat, id) {
-    const e = this.ents.get(Number(id)), p = this.players[seat];
-    if (!e || e.seat !== seat || !e.fresh || e.kid) return 'Only orders from this turn can be taken back';
-    if (e.kind === 'bridge') { /* nobody has moved yet, so nobody can be standing on it */ }
-    this.ents.delete(e.id);
-    if (e.k === 'u') { for (const k of e.kids || []) this.ents.delete(k); p.cp += D.UNITS[e.unit].cost; p.used = p.used.filter((u) => u !== e.unit); p.stats.deploys--; } else p.stats.crafts--;
-    return e;
+    return this.born(this.add({ k: 's', kind, team: p.team, seat, c: kind === 'bridge' ? D.RIVER[0] : c, r, hp: Math.round(S.hp * m * D.wallsMul(p.walls || 1)), atk: Math.round((S.dmg || 0) * m), lvl: Math.round(lvl) }));
   }
 
-  /* --------------------------------------------------------------- rounds */
-  startRound() {
-    this.round++;
-    for (const p of this.players) {
-      p.cp = Math.min(D.MAX_CP, p.cp + Math.max(1, Math.round(D.cpGain(this.round, p.spire) * (p.cpMul || 1))) + (this.round === 1 ? Math.floor(((p.spire || 1) - 1) / 2) : 0));
-      if (p.drain) { p.cp = Math.max(0, p.cp - p.drain); p.drain = 0; }
-      p.used = [];
-    }
-    if (this.round === 1) this.bases.forEach((b, team) => this.garrison(b, team));
+  /* ------------------------------------------------- one action for a unit */
+  /** What a unit can do right now, after weather, slows, and the allies around it. */
+  form(e) {
+    const u = D.UNITS[e.unit], fx = D.weatherFx(this.weather, u), aura = this.auras(e);
+    return {
+      u, rng: Math.max(1, e.rng + (e.rng > 1 ? fx.range : 0)), mul: fx.dmg * aura.dmg * (e.slow ? 0.85 : 1),
+      move: Math.max(0, Math.floor(e.mv + aura.move + fx.move - (e.slow ? 1 : 0) + (this.round % 2 && fx.move % 1 ? 0.5 : 0))),
+    };
   }
+  /** Every free tile within `move` steps, as a map from tile key to the steps that lead there. Allies can be walked past, foes only flown over. */
+  walks(e, move) {
+    const out = new Map([[key(e.c, e.r), []]]); let edge = [[e.c, e.r]]; const held = [];
+    for (let i = 0; i < move; i++) {
+      const next = [];
+      for (const [c, r] of edge) for (const [dc, dr] of DIRS) {
+        const x = c + dc, y = r + dr, k = key(x, y);
+        if (!this.passable(e.team, e.fly, x, y) || out.has(k)) continue;
+        const o = this.at(x, y); if (o && o.team !== e.team && !e.fly) continue;
+        out.set(k, [...out.get(key(c, r)), [x, y]]); next.push([x, y]); if (o && o !== e) held.push(k);
+      }
+      edge = next;
+    }
+    for (const k of held) out.delete(k);
+    return out;
+  }
+  baseOf(team) { return this.bases[team] ? { base: true, team, hp: this.bases[team].hp } : null; }
+  /** A target by its reference: an entity id, or 'b0' and 'b1' for the bases. */
+  find(ref) { if (ref === 'b0' || ref === 'b1') return this.baseOf(Number(ref[1])); const t = this.ents.get(Number(ref)); return t && t.hp > 0 ? t : null; }
+  /** Steps a unit needs to strike a target: none when it is in range, one when it is a step away, null when it is out of reach. */
+  lunge(e, t) {
+    const { rng, move } = this.form(e); if (this.dist(e, t) <= rng) return [];
+    let best = null;
+    for (const s of this.walks(e, Math.min(1, move)).values()) if (s.length) { const d = this.dist({ c: s[0][0], r: s[0][1] }, t); if (d <= rng && (!best || d < best.d)) best = { d, s }; }
+    return best?.s || null;
+  }
+  /** Everything this unit could attack with its action. */
+  targets(e) { return [...this.list((x) => x.team !== e.team && this.canHit(e, x)), this.baseOf(1 - e.team)].filter((t) => t && this.lunge(e, t)); }
+  /** Steps to a tile from which a unit can shield an ally or its own base, or null. A unit may also brace itself. */
+  cover(e, t) {
+    const by = (c, r) => (t.base ? this.baseDist(t.team, c) <= 1 : D.cheb({ c, r }, t) <= 1);
+    if (t === e || by(e.c, e.r)) return [];
+    let best = null;
+    for (const s of this.walks(e, this.form(e).move).values()) { if (!s.length) continue; const [c, r] = s.at(-1); if (by(c, r) && (!best || s.length < best.length || (s.length === best.length && this.baseDist(1 - e.team, c) < this.baseDist(1 - e.team, best.at(-1)[0])))) best = s; }
+    return best;
+  }
+  /** The way forward: steps toward the enemy base, or toward the boss. */
+  onward(e) {
+    const f = this.form(e), goal = this.baseOf(1 - e.team) || this.boss, F = this.flood(e), g = goal && this.reach(e, goal, F, f.rng);
+    return g ? this.stepsTo(e, g.k, F, f.move) : [];
+  }
+  /** Every legal action of one unit, for the client to highlight and the AI to weigh. */
+  options(e) {
+    const ref = (t) => (t.base ? 'b' + t.team : t.id), go = this.onward(e);
+    return {
+      attack: this.targets(e).map(ref), defend: [...this.units(e.team), this.baseOf(e.team)].filter((t) => t && this.cover(e, t)).map(ref),
+      advance: [...this.walks(e, this.form(e).move).values()].filter((s) => s.length).map((s) => s.at(-1)), go: go.at(-1) || null,
+    };
+  }
+  /** One unit acts for its seat. Returns an error string and changes nothing, or returns null once it is done. */
+  command(seat, { id, kind, targetId, c, r }) {
+    const e = this.ents.get(Number(id));
+    if (!e || e.k !== 'u' || e.boss || e.hp <= 0 || e.seat !== seat) return 'Pick one of your own units';
+    if (!Object.hasOwn(D.UNIT_ACTIONS, String(kind))) return 'Unknown action';
+    if (kind === 'advance') return this.advance(e, c, r);
+    const t = this.find(targetId);
+    return kind === 'attack' ? this.attack(e, t) : this.defend(e, t);
+  }
+  /** Strike a foe in range, or take one step and strike. An advance last round still carries its momentum into the blow. */
+  attack(e, t) {
+    if (!t || t.team === e.team) return 'Choose an enemy to attack';
+    if (!this.canHit(e, t)) return 'That soldier cannot reach flying enemies';
+    const steps = this.lunge(e, t); if (!steps) return 'That target is out of reach';
+    const run = e.went >= this.round - 1 ? e.ran || 0 : 0;
+    this.walk(e, steps); e.ran = 0;
+    const f = this.form(e); this.strike(e, f.u, t, { mul: f.mul * D.blow(t), moved: steps.length + run }); e.slow = 0;
+    return null;
+  }
+  /** Stand beside an ally, or in front of the base, and take every blow aimed at it until this seat's next turn. */
+  defend(e, t) {
+    if (!t || t.team !== e.team || (!t.base && t.k !== 'u')) return 'Choose an ally or your own base to defend';
+    const steps = this.cover(e, t); if (!steps) return 'That ally is too far away to defend';
+    this.walk(e, steps); e.slow = 0; e.strat = 'hold'; e.wards = t === e ? null : t.base ? 'b' + t.team : t.id;
+    e.sh = Math.max(e.sh || 0, Math.round(e.max * D.GUARD_SHIELD));
+    this.ev.push(['df', e.id, e.wards], ['sh', e.id, e.sh]);
+    return null;
+  }
+  /** Move to a tile in reach, or straight toward the enemy when no tile is given. */
+  advance(e, c, r) {
+    const steps = c == null && r == null ? this.onward(e) : Number.isInteger(c) && Number.isInteger(r) && inside(c, r) ? this.walks(e, this.form(e).move).get(key(c, r)) : null;
+    if (!steps?.length) return c == null ? 'The way ahead is blocked' : 'That tile is out of reach';
+    this.walk(e, steps); e.ran = steps.length; e.slow = 0;
+    return null;
+  }
+  walk(e, steps) { if (!steps.length) return; [e.c, e.r] = steps.at(-1); e.went = this.round; this.ev.push(['mv', e.id, steps]); }
+  /** The unit that has sworn to take the next blow for this soldier or base. */
+  blocker(t) { const on = t.base ? 'b' + t.team : t.id; return this.units(t.team).find((g) => g !== t && g.wards === on && (t.base ? this.baseDist(t.team, g.c) <= 1 : D.cheb(g, t) <= 1)) || null; }
+  /** Whoever a blow really lands on once defenders have stepped in. */
+  block(t) { const g = this.blocker(t); if (!g) return t; this.ev.push(['bk', g.id]); return g; }
+
+  /* --------------------------------------------------------------- turns */
+  /** Seats in playing order: sides alternate seat by seat. A boss acts once, after every player. */
+  order() {
+    const [a, b] = [0, 1].map((t) => this.players.flatMap((p, i) => (p.team === t ? [i] : [])));
+    return this.boss ? [...a, BOSS] : Array.from({ length: Math.max(a.length, b.length) }, (_, i) => [a[i], b[i]]).flat().filter((i) => i != null);
+  }
+  /** Hand the turn on. Returns the seat that acts now, BOSS for the boss, or null when the battle is over. */
+  nextTurn() {
+    if (!this.over && !this.queue.length) { if (this.round) this.endRound(); if (!this.over) { this.startRound(); this.queue = this.order(); } }
+    this.turn = this.over ? null : this.queue.shift();
+    if (this.turn >= 0 && this.turn !== null) this.beginTurn(this.turn);
+    this.sweep(); if (this.over) this.turn = null;
+    return this.turn;
+  }
+  /** A seat's turn begins: Command Points arrive, last turn's guards stand down, and its guns fire once. */
+  beginTurn(seat) {
+    const p = this.players[seat], first = this.round === 1;
+    p.purse = (p.purse || 0) + D.cpGain(this.round, p.spire) * (p.cpMul || 1) + (first ? p.team + D.cpOpening(p.spire) : 0);
+    const gain = Math.floor(p.purse + 1e-9); p.purse -= gain; p.cp = Math.min(D.MAX_CP, p.cp + gain); // the side that moves second starts with 1 more
+    if (p.drain) { p.cp = Math.max(0, p.cp - p.drain); p.drain = 0; }
+    for (const e of this.units(p.team)) if (e.seat === seat) { e.strat = 'advance'; e.wards = null; e.slip = 0; }
+    this.landFuses(seat);
+    if (!this.over) this.fireGuns(seat);
+    if (!this.over) this.watch(seat);
+  }
+  /** Garrison soldiers are part of the fort: like its guns, they strike whoever is in range without being told. */
+  watch(seat) {
+    for (const e of this.list((x) => x.guard && x.seat === seat)) {
+      if (this.over || e.hp <= 0) continue;
+      const f = this.form(e), t = this.units(1 - e.team).filter((x) => this.canHit(e, x) && D.cheb(e, x) <= f.rng).sort((a, b) => D.cheb(e, a) - D.cheb(e, b) || a.hp - b.hp || a.id - b.id)[0];
+      if (t) this.strike(e, f.u, t, { mul: f.mul, moved: 0 });
+    }
+  }
+  sweep() { for (const e of [...this.ents.values()]) if (e.hp <= 0) this.ents.delete(e.id); }
+  takeEvents() { const ev = this.ev; this.ev = []; return ev; }
+  startRound() { this.round++; if (this.round === 1) this.bases.forEach((b, team) => this.garrison(b, team)); }
+  /** Everyone has acted: burns, heals, shields, and summons happen once, then the round limit is checked. */
+  endRound() { this.upkeep(); this.sweep(); if (!this.over && this.round >= this.maxRounds) this.timeout(); }
   /** High-stage forts keep a garrison: free soldiers that start in the back row and do not count toward the unit limit. */
   garrison(b, team) {
     if (!b) return; const f = b.ruin ? { guards: 0 } : D.fortOf(b), seat = this.players.findIndex((p) => p.team === team), c = team ? COLS - 1 : 0;
@@ -138,21 +260,18 @@ export class Tactics {
     const s = this.near(team === 0 ? 1 : COLS - 2, 2, team, false);
     if (!s) return null;
     const e = this.spawn(unit, team, seat, s[0], s[1], lvl, 1); e.from = from;
-    return e;
+    return this.born(e);
   }
 
+  /** Play one whole round at once, every unit following its standing order. A yardstick for tests; battles go turn by turn. */
   resolve() {
     this.ev = [];
-    for (const e of this.ents.values()) { e.fresh = false; e.kids = undefined; }
     this.fireGuns();
-    if (!this.over) this.landMarks();
     if (!this.over) this.landFuses();
     const order = this.units().filter((e) => !e.boss).sort((a, b) => b.mv - a.mv || ((a.id + this.round) % 2) - ((b.id + this.round) % 2) || a.id - b.id);
     for (const e of order) { if (this.over) break; if (e.hp > 0) this.act(e); }
     if (this.boss && !this.over) this.bossTurn();
-    if (!this.over) this.upkeep();
-    for (const e of [...this.ents.values()]) if (e.hp <= 0) this.ents.delete(e.id);
-    if (!this.over && this.round >= this.maxRounds) this.timeout();
+    if (this.over) this.sweep(); else this.endRound();
     return this.ev;
   }
   timeout() {
@@ -198,6 +317,13 @@ export class Tactics {
     }
     return best;
   }
+  /** The part of a flooded path to tile `k` that fits in one move. It always ends on a free tile. */
+  stepsTo(e, k, F, move) {
+    const path = []; let last = 0;
+    for (; k !== key(e.c, e.r) && k >= 0; k = F.prev[k]) path.unshift(k);
+    for (let i = 0; i < Math.min(move, path.length); i++) { const o = F.occ.get(path[i]); if (!o) last = i + 1; else if (o.team !== e.team && !e.fly) break; }
+    return path.slice(0, last).map((x) => [Math.floor(x / ROWS), x % ROWS]);
+  }
   near(c, r, team, fly) {
     let best = null;
     for (let x = 0; x < COLS; x++) for (let y = 0; y < ROWS; y++) {
@@ -215,10 +341,7 @@ export class Tactics {
 
   /* -------------------------------------------------------------- one unit */
   act(e) {
-    const u = D.UNITS[e.unit], fx = D.weatherFx(this.weather, u), aura = this.auras(e), foeTeam = 1 - e.team;
-    const rng = Math.max(1, e.rng + (e.rng > 1 ? fx.range : 0));
-    const move = Math.max(0, Math.floor(e.mv + aura.move + fx.move - (e.slow ? 1 : 0) + (this.round % 2 && fx.move % 1 ? 0.5 : 0)));
-    const base = this.bases[foeTeam] ? { base: true, team: foeTeam, hp: this.bases[foeTeam].hp } : null;
+    const { u, rng, move, mul } = this.form(e), base = this.baseOf(1 - e.team);
     const foes = this.list((x) => x.team !== e.team && this.canHit(e, x)), units = foes.filter((x) => x.k === 'u'), works = foes.filter((x) => x.k === 's');
     let pool = e.strat === 'siege' || u.targets === 'tower' ? [...works, ...units.filter((x) => x.boss), base].filter(Boolean) : [...units, ...works.filter((x) => x.kind !== 'bridge'), base].filter(Boolean);
     if (e.strat === 'target' && e.tgt) {
@@ -231,15 +354,8 @@ export class Tactics {
       const F = this.flood(e);
       for (const t of pool) { const x = this.reach(e, t, F, rng); if (x && (!goal || x.w < goal.w - 1e-9 || (x.w < goal.w + 1e-9 && better(t, goal.t)))) goal = { ...x, t }; }
       if (goal && move > 0) {
-        const path = [];
-        for (let k = goal.k; k !== key(e.c, e.r) && k >= 0; k = F.prev[k]) path.unshift(k);
-        let last = 0;
-        for (let i = 0; i < Math.min(move, path.length); i++) { const o = F.occ.get(path[i]); if (!o) last = i + 1; else if (o.team !== e.team && !e.fly) break; }
-        if (last) {
-          const steps = path.slice(0, last).map((k) => [Math.floor(k / ROWS), k % ROWS]);
-          [e.c, e.r] = steps.at(-1); moved = last; e.went = this.round;
-          this.ev.push(['mv', e.id, steps]);
-        }
+        const steps = this.stepsTo(e, goal.k, F, move);
+        this.walk(e, steps); moved = steps.length;
       }
     }
     // Strike the chosen target if it is in reach, otherwise whatever is.
@@ -249,10 +365,11 @@ export class Tactics {
       const score = (x) => (x.base ? 2 : x.k === 's' ? 3 : 1) * 1000 + this.dist(e, x) * 50 + x.hp / 100;
       t = [...foes.filter((x) => x.kind !== 'bridge' || e.strat === 'siege'), base].filter(inReach).sort((a, b) => score(a) - score(b))[0];
     }
-    if (t) this.strike(e, u, t, { mul: fx.dmg * aura.dmg * (e.slow ? 0.85 : 1), moved, rng });
+    if (t) this.strike(e, u, t, { mul, moved });
     e.slow = 0;
   }
   strike(e, u, t, { mul, moved }) {
+    t = this.block(t);
     const squad = u.count > 1 ? Math.ceil((e.hp / e.max) * u.count) / u.count : 1, troop = !t.base && t.k === 'u', far = this.dist(e, t) >= 2;
     let dmg = e.atk * mul * squad * (1 + e.grow) * D.drums(this.round);
     dmg *= (1 + perk(e, 'wyrmling') * Math.min(5, e.age)) * (1 - (e.weak || 0)); e.weak = 0;
@@ -375,9 +492,9 @@ export class Tactics {
     let shade = 0; for (const a of this.units(t.team)) if (a !== t && D.cheb(a, t) <= 1) shade = Math.max(shade, perk(a, 'worldroot'));
     return m * (1 - shade);
   }
-  /** The Tollkeeper's second charge. */
-  landFuses() {
-    const f = this.fuses; this.fuses = [];
+  /** The Tollkeeper's second charge: one seat's, or everyone's. */
+  landFuses(seat = null) {
+    const due = (k) => seat === null || k.seat === seat, f = this.fuses.filter(due); this.fuses = this.fuses.filter((k) => !due(k));
     for (const k of f) {
       if (this.over) return;
       if (k.base) { this.hurt({ base: true, team: 1 - k.team }, k.dmg, k); continue; }
@@ -447,26 +564,27 @@ export class Tactics {
   /* ------------------------------------------------------ guns and upkeep */
   /** Radar spots for every gun on its side, and a Boilerwright keeps them hot. */
   spotting(team) { return 1 + Math.max(0, ...this.structs(team).map((s) => D.STRUCTURES[s.kind].boost || 0)) + Math.max(0, ...this.units(team).map((e) => perk(e, 'boilerwright'))); }
-  fireGuns() {
+  /** Crafted guns fire for the seat that built them, fort guns for the first seat of their side. Without a seat, everything fires. */
+  fireGuns(seat = null) {
     for (const s of this.structs()) {
+      if (seat !== null && s.seat !== seat) continue;
       const S = D.STRUCTURES[s.kind];
       if (!S.dmg || s.hp <= 0 || this.over) continue;
       this.shoot(s, S, s.atk * this.spotting(s.team), s.id);
     }
     this.bases.forEach((b, team) => {
-      if (!b?.def.length || b.ruin) return;
+      const gunner = this.players.findIndex((p) => p.team === team); if (!b?.def.length || b.ruin || (seat !== null && seat !== gunner)) return;
       const fired = new Map();
       b.def.forEach((g, i) => {
         if (this.over) return;
-        const from = { c: team === 0 ? -1 : COLS, r: [2, 0, 4, 1, 3][i % ROWS], team, gun: true, seat: this.players.findIndex((p) => p.team === team) };
+        const from = { c: team === 0 ? -1 : COLS, r: [2, 0, 4, 1, 3][i % ROWS], team, gun: true, seat: gunner };
         this.shoot(from, g, g.dmg * this.spotting(team), 'g' + team + i, fired);
       });
     });
   }
   shoot(from, S, dmg, ref, fired) {
     const foes = this.units(1 - from.team).filter((x) => (!x.fly || S.air) && D.cheb(from, x) <= S.range).sort((a, b) => ((fired?.get(a.id) || 0) - (fired?.get(b.id) || 0)) || D.cheb(from, a) - D.cheb(from, b) || a.hp - b.hp);
-    const t = foes[0];
-    if (!t) return;
+    if (!foes[0]) return; const t = this.block(foes[0]);
     fired?.set(t.id, (fired.get(t.id) || 0) + 1);
     this.ev.push(['at', ref, t.id, S.proj || (S.splash ? 'ball' : 'arrow')]);
     this.hurt(t, dmg, from);
@@ -497,7 +615,7 @@ export class Tactics {
       if (u.summon && (this.round % 2 === 0 || (song && e.age === 1)) && this.units(e.team).length < 16) { const s = this.near(e.c, e.r, e.team, D.UNITS[u.summon.unit].fly); if (s) this.born(hearten(this.spawn(u.summon.unit, e.team, e.seat, s[0], s[1], e.lvl), song)); }
     }
     for (const s of this.structs()) { const w = Math.round((D.STRUCTURES[s.kind].ward || 0) * D.lvlMul(s.lvl)); if (w) for (const a of this.units(s.team)) if (!a.boss && a.hp > 0 && D.cheb(a, s) <= 2) { a.sh = Math.max(a.sh || 0, w); this.ev.push(['sh', a.id, a.sh]); } }
-    for (const e of this.units()) if (e.slow === 2) e.slow = 1; // applied this round, felt next round
+    for (const e of this.units()) if (e.slow) e.slow--; // applied this round, felt until the end of the next one
   }
   /** Perks that act once the clash is over. */
   roundEnd(e) {
@@ -524,6 +642,7 @@ export class Tactics {
       this.ev.push(['ph', this.phase, ph.name]);
     }
   }
+  /** Blows the boss announced last turn come down. */
   landMarks() {
     const m = this.marks; this.marks = [];
     for (const k of m) {
@@ -532,30 +651,54 @@ export class Tactics {
       for (const x of this.list((y) => y.team === 0 && y.kind !== 'bridge' && (k.lane ? y.r === k.r && y.c === k.c : D.cheb(y, k) <= 1))) this.hurt(x, k.dmg, this.boss, 'area');
     }
   }
+  /** The boss's one action: a special that is ready, or else a blow, a minion's move, or a step forward, in rotation. */
   bossTurn() {
-    const b = this.boss;
-    // Move only once enraged, then hit the nearest soldier, structure, or the base.
-    const targets = this.list((x) => x.team === 0 && x.kind !== 'bridge');
-    const base = { base: true, team: 0, hp: this.bases[0].hp };
-    if (b.mv) {
-      const F = this.flood(b), g = this.reach(b, base, F, 1), path = [];
-      if (g) for (let k = g.k; k !== key(b.c, b.r) && k >= 0; k = F.prev[k]) path.unshift(k);
-      if (path.length) {
-        const c = Math.floor(path[0] / ROWS), r = path[0] % ROWS, o = this.at(c, r);
-        if (!o) { [b.c, b.r] = [c, r]; this.ev.push(['mv', b.id, [[c, r]]]); } else if (o.team === 0) { this.ev.push(['at', b.id, o.id, null]); this.hurt(o, b.atk * 1.5, b); }
-      }
-    }
-    const t = [...targets.filter((x) => x.hp > 0), base].filter((x) => this.dist(b, x) <= b.rng).sort((x, y) => this.dist(b, x) - this.dist(b, y))[0];
-    if (t && !this.over) {
-      this.ev.push(['at', b.id, t.base ? 'b0' : t.id, this.bossDef.proj]);
-      this.hurt(t, b.atk, b);
-      if (!t.base) for (const x of this.list((y) => y.team === 0 && y !== t && y.k === 'u' && D.cheb(y, t) <= 1)) this.hurt(x, b.atk * SPLASH, b, 'area');
-    }
-    for (let i = 0; i < this.phase; i++) for (const a of this.bossDef.phases[i].abilities) {
-      if (this.over) return;
-      const id = i + a.k + a.name, every = D.abilityRounds(a.every), n = this.timers.get(id) ?? (i ? 1 : 2);
-      if (n > 1) { this.timers.set(id, n - 1); continue; }
-      this.timers.set(id, every); this.ability(a, b);
+    this.landMarks(); if (this.over) return;
+    const b = this.boss, specials = [];
+    for (let i = 0; i < this.phase; i++) for (const a of this.bossDef.phases[i].abilities) { const id = i + a.k + a.name, left = (this.timers.get(id) ?? (i ? 1 : 2)) - 1; this.timers.set(id, left); if (this.useful(a)) specials.push({ a, id, left }); }
+    specials.sort((x, y) => x.left - y.left); // the sort is stable, so ties keep the phase order
+    const special = (s) => { this.timers.set(s.id, D.abilityRounds(s.a.every)); this.cast = true; this.ability(s.a, b); };
+    if (specials[0]?.left <= 0 && !this.cast) return special(specials[0]);
+    this.cast = false;
+    const basics = [() => this.bossBlow(), () => this.minionTurn(), () => this.bossMarch()];
+    for (let i = 0; i < 3; i++) if (basics[(this.beat + i) % 3]()) { this.beat = (this.beat + i + 1) % 3; return; }
+    if (specials[0]) special(specials[0]);
+  }
+  /** Hit the nearest soldier, structure, or the base. Returns false when nothing is in range. */
+  bossBlow() {
+    const b = this.boss, near = [...this.list((x) => x.team === 0 && x.kind !== 'bridge'), this.baseOf(0)].filter((x) => this.dist(b, x) <= b.rng).sort((x, y) => this.dist(b, x) - this.dist(b, y))[0];
+    if (!near) return false;
+    const t = this.block(near);
+    this.ev.push(['at', b.id, t.base ? 'b0' : t.id, this.bossDef.proj]); this.hurt(t, b.atk, b);
+    if (!t.base) for (const x of this.list((y) => y.team === 0 && y !== t && y.k === 'u' && D.cheb(y, t) <= 1)) this.hurt(x, b.atk * SPLASH, b, 'area');
+    return true;
+  }
+  /** Once enraged the boss walks on the base, and tramples whoever stands in the way. */
+  bossMarch() {
+    const b = this.boss; if (!b.mv) return false;
+    const F = this.flood(b), g = this.reach(b, this.baseOf(0), F, 1), path = [];
+    if (g) for (let k = g.k; k !== key(b.c, b.r) && k >= 0; k = F.prev[k]) path.unshift(k);
+    if (!path.length) return false;
+    const c = Math.floor(path[0] / ROWS), r = path[0] % ROWS, o = this.at(c, r);
+    if (!o) { this.walk(b, [[c, r]]); return true; }
+    if (o.team !== 0) return false;
+    this.ev.push(['at', b.id, o.id, null]); this.hurt(o, b.atk * 1.5, b); return true;
+  }
+  /** One of the boss's minions acts by the same rules as any soldier: strike the weakest foe in reach, or else move up. */
+  minionTurn() {
+    const pack = this.units(1).filter((e) => !e.boss).sort((a, b) => a.c - b.c || a.id - b.id);
+    for (const e of pack) { const t = this.targets(e).filter((x) => x.kind !== 'bridge').sort((x, y) => x.hp - y.hp)[0]; if (t) return !this.attack(e, t); }
+    return pack.some((e) => !this.advance(e));
+  }
+  /** Whether a special would do anything right now. */
+  useful(a) {
+    const b = this.boss, foes = this.units(0);
+    switch (a.k) {
+      case 'minions': return this.units(1).length <= 6;
+      case 'strike': case 'lane': case 'slow': return foes.length > 0;
+      case 'slam': return foes.some((x) => D.cheb(x, b) <= 2) || this.baseDist(0, b.c) <= 2;
+      case 'heal': return b.hp < b.max;
+      default: return true;
     }
   }
   ability(a, b) {
@@ -568,7 +711,7 @@ export class Tactics {
       case 'slow': for (const x of foes) { x.slow = 2; this.ev.push(['sl', x.id]); } break;
       case 'slam': this.ev.push(['bo', b.c, b.r, 2, 'quake']); for (const x of this.list((y) => y.team === 0 && y.kind !== 'bridge' && D.cheb(y, b) <= 2)) this.hurt(x, a.dmg, b, 'area'); if (this.baseDist(0, b.c) <= 2) this.hurt({ base: true, team: 0 }, a.dmg, b); break;
       case 'barrier': b.sh = Math.max(b.sh, a.amt); this.ev.push(['sh', b.id, b.sh]); break;
-      case 'siege': this.ev.push(['at', b.id, 'b0', 'ball']); this.hurt({ base: true, team: 0 }, a.dmg * 0.6, b); break;
+      case 'siege': { const t = this.block(this.baseOf(0)); this.ev.push(['at', b.id, t.base ? 'b0' : t.id, 'ball']); this.hurt(t, a.dmg * 0.6, b); break; }
       case 'heal': this.mend(b, b.max * a.pct, b); break;
       case 'drainEnergy': for (const p of this.players) if (p.team === 0) p.drain = a.amt; this.ev.push(['dr', a.amt]); break;
     }
@@ -578,13 +721,14 @@ export class Tactics {
   /* ------------------------------------------------------------- snapshot */
   state() {
     return {
-      round: this.round, max: this.maxRounds, ents: [...this.ents.values()].filter((e) => e.hp > 0).map(pack), marks: this.marks.map((m) => [m.c, m.r, m.lane ? 1 : 0]),
+      round: this.round, max: this.maxRounds, turn: this.turn, ents: [...this.ents.values()].filter((e) => e.hp > 0).map(pack), marks: this.marks.map((m) => [m.c, m.r, m.lane ? 1 : 0]),
       bases: this.bases.map((b) => b && { hp: b.hp, max: b.max, tier: b.tier, ruin: !!b.ruin }), phase: this.phase || 0,
     };
   }
-  you(seat) { const p = this.players[seat]; return { cp: p.cp, used: p.used, left: p.stock ? Object.fromEntries(p.deck.map((id) => [id, Math.max(0, (p.stock[id] || 0) - this.fielded(seat, id))])) : null, slots: p.slots, slotsUsed: this.slotsUsed(seat) }; }
+  /** What only this seat may see. On its own turn that includes every legal action of its units. */
+  you(seat) { const p = this.players[seat]; return { acts: this.turn === seat ? Object.fromEntries(this.units(p.team).filter((e) => e.seat === seat).map((e) => [e.id, this.options(e)])) : null, cp: p.cp, left: p.stock ? Object.fromEntries(p.deck.map((id) => [id, Math.max(0, (p.stock[id] || 0) - this.fielded(seat, id))])) : null, slots: p.slots, slotsUsed: this.slotsUsed(seat) }; }
 }
 /** Make a follower tougher and stronger by a fraction. */
 const hearten = (e, n) => { if (n) { e.hp = e.max = Math.round(e.max * (1 + n)); e.atk = Math.round(e.atk * (1 + n)); } return e; };
 const better = (a, b) => (a.k === 'u' && b.k !== 'u') || (a.hp < b.hp && a.k === b.k && !a.base);
-export const pack = (e) => ({ id: e.id, k: e.k, u: e.unit || e.kind, t: e.team, s: e.seat, c: e.c, r: e.r, hp: e.hp, max: e.max, atk: e.atk, mv: e.mv, rng: e.rng, st: e.strat, tg: e.tgt || undefined, sh: Math.round(e.sh || 0) || undefined, sl: e.slow ? 1 : undefined, sk: e.skin, pk: e.pk >= 0 ? e.pk : undefined, lvl: e.lvl, boss: e.boss ? 1 : undefined, fr: e.fresh ? 1 : undefined, from: e.from });
+export const pack = (e) => ({ id: e.id, k: e.k, u: e.unit || e.kind, t: e.team, s: e.seat, c: e.c, r: e.r, hp: e.hp, max: e.max, atk: e.atk, mv: e.mv, rng: e.rng, st: e.strat, tg: e.tgt || undefined, sh: Math.round(e.sh || 0) || undefined, sl: e.slow ? 1 : undefined, sk: e.skin, pk: e.pk >= 0 ? e.pk : undefined, lvl: e.lvl, boss: e.boss ? 1 : undefined, gd: e.wards ?? undefined, from: e.from });

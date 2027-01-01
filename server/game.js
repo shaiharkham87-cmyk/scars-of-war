@@ -274,7 +274,14 @@ export const actions = {
     pay(p, 'gems', cost); p.boughtSlots++;
     return { slots: WO.slotsOf(p), paid: cost, next: p.boughtSlots < D.MAX_BOUGHT_SLOTS ? D.slotPrice(p.boughtSlots) : null };
   },
-  buySpin(p) { if (pay(p, 'gems', D.SPIN_PRICE)) p.spin.bought++; p.spin.extra++; return { extra: p.spin.extra }; },
+  buyGold(p, { bundle }) {
+    if (!has(D.GOLD_BUNDLES, bundle)) fail('Unknown gold bundle');
+    const b = D.GOLD_BUNDLES[bundle];
+    pay(p, 'gems', b.gems);
+    p.gold += b.gold;
+    return { gold: b.gold, gems: b.gems };
+  },
+    buySpin(p) { if (pay(p, 'gems', D.SPIN_PRICE)) p.spin.bought++; p.spin.extra++; return { extra: p.spin.extra }; },
   spin(p) { return spin(p); },
   claimQuest(p, { id }) { return claimQuest(p, id); },
 };

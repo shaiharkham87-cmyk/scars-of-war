@@ -1,5 +1,5 @@
 // App-shell cache. Network first, so players always get the newest build; cache is the fallback.
-const CACHE = 'oathmarch-v10';
+const CACHE = 'oathmarch-v11';
 const SHELL = ['/', '/manifest.json', '/css/style.css', '/shared/data.js', '/shared/worldgen.js', '/shared/territory.js', '/icons/icon-192.png', '/icons/icon-512.png', '/assets/fonts/grenze-700.woff2', '/assets/ui/backdrop.webp', '/assets/ui/steel.png',
   ...['main', 'net', 'ui', 'dom', 'icons', 'screens', 'fort', 'territory', 'outpost', 'battle', 'board', 'art', 'bases', 'flags', 'weather', 'globe', 'worldmap', 'terrain', 'atlas', 'chat', 'audio', 'show', 'opening', 'embers'].map((f) => `/js/${f}.js`)];
 

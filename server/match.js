@@ -1,6 +1,6 @@
 // Matchmaking, wagers, war declarations, and turn-based battle rooms.
 import * as D from '../public/shared/data.js';
-import { Tactics } from './tactics.js';
+import { Tactics, BOSS } from './tactics.js';
 import { makeAI, plan } from './tacai.js';
 import { data, newId, saveSoon } from './db.js';
 import { GameError, settleBattle } from './game.js';
@@ -14,7 +14,7 @@ const rooms = new Map(), roomOf = new Map(), calls = new Map();
 let queue = []; // { pid, at, key, stake }
 // Test aids: FAST_BATTLE removes the animation pauses, TURN_SECONDS shortens the clock.
 const FAST = process.env.FAST_BATTLE === '1', TURN = (Number(process.env.TURN_SECONDS) || D.TURN_SECONDS) * 1000;
-const COUNTDOWN = FAST ? 50 : 3200, WAR_COUNTDOWN = FAST ? 50 : 6000, AI_MS = FAST ? 10 : 1100, RALLY_MS = 20000, DROP_MS = FAST ? 200 : 6000;
+const COUNTDOWN = FAST ? 50 : 3200, WAR_COUNTDOWN = FAST ? 50 : 6000, AI_MS = FAST ? 10 : 900, RALLY_MS = 20000, DROP_MS = FAST ? 200 : 6000;
 let H = { send() {}, online: new Set(), changed() {} };
 
 const avg = (a) => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
@@ -106,7 +106,7 @@ function launch({ kind, teams, size = 1, boss = null, difficulty = 'normal', sta
   const weather = D.weatherOf(now), sim = new Tactics({ players, bases, boss, weather, mode: boss ? 'boss' : size > 1 ? '2v2' : '1v1', bossHpMul: boss && size > 1 ? D.COOP_BOSS_HP : 1 });
   const room = {
     id: newId('r_'), kind, boss, difficulty, target, stake, sim, size, hosts, fought, attacker, defender, weather, human: teams.flat().length > 1, foe: foe?.id || null,
-    seats: players.map((p) => ({ pid: p.pid, done: false, lostAt: p.pid && !H.online.has(p.pid) ? now : 0, left: !p.pid, orders: 0 })), phase: 'countdown', team: -1, until: now + (kind === 'war' ? WAR_COUNTDOWN : COUNTDOWN),
+    seats: players.map((p) => ({ pid: p.pid, lostAt: p.pid && !H.online.has(p.pid) ? now : 0, left: !p.pid })), phase: 'countdown', until: now + (kind === 'war' ? WAR_COUNTDOWN : COUNTDOWN),
   };
   rooms.set(room.id, room);
   for (const s of room.seats) if (s.pid) { dequeue(s.pid); roomOf.set(s.pid, room.id); }
@@ -125,50 +125,46 @@ function sendStart(room, pid) {
 }
 
 /* ------------------------------------------------------------------ turns */
-const phaseMsg = (room) => ({ phase: room.phase, team: room.team, left: Math.max(0, room.until - Date.now()), total: TURN, round: room.sim.round, done: room.seats.map((s) => s.done) });
+// countdown -> plan (one seat or the boss chooses one action) -> resolve (everyone watches it) -> plan for the next seat, and so on.
+function phaseMsg(room) {
+  const turn = room.phase === 'plan' ? room.sim.turn : null;
+  return { phase: room.phase, seat: turn, team: turn === null ? -1 : turn === BOSS ? 1 : room.sim.players[turn].team, left: Math.max(0, room.until - Date.now()), total: TURN, round: room.sim.round };
+}
 function cast(room, msg) { room.seats.forEach((s, i) => { if (s.pid && !s.left && !s.lostAt) H.send(s.pid, { ...msg, you: room.sim.you(i) }); }); }
-const board = (room, what) => cast(room, { t: 'board', st: room.sim.state(), ...phaseMsg(room), what });
-function nextRound(room) {
-  const sim = room.sim; sim.startRound();
-  if (room.kind === 'war' && (sim.round === 2 || sim.round === 6)) for (const team of [0, 1]) {
-    const seat = sim.players.findIndex((p) => p.team === team), q = P(sim.players[seat].pid || sim.players[seat].stands), r = q && AL.reinforcement(q, room.seats.map((s) => s.pid), { foe: WO.empire(team ? room.attacker : room.defender || room.foe), turn: sim.round === 2 ? 0 : 1 });
-    if (r && sim.reinforce(team, seat, r.unit, r.lvl, r.from)) cast(room, { t: 'help', team, from: r.from, unit: r.unit });
-  }
-  if (room.boss && (sim.round === 2 || sim.round === 6)) { // empires sworn to a raider send a soldier each time
-    const seat = sim.players.findIndex((p) => p.pid), q = P(sim.players[seat]?.pid), r = q && AL.reinforcement(q, room.seats.map((s) => s.pid), { pacts: true, turn: sim.round === 2 ? 0 : 1 });
-    if (r && sim.reinforce(0, seat, r.unit, r.lvl, r.from)) cast(room, { t: 'help', team: 0, from: r.from, unit: r.unit });
-  }
-  room.order = room.boss ? [0] : sim.round % 2 ? [0, 1] : [1, 0]; // the side that plans second changes every round
-  beginPhase(room);
+/** Hand the turn to the next seat. Friends of both sides send help as the 2nd and 6th rounds open. */
+function passTurn(room) {
+  const { sim } = room, was = sim.round;
+  sim.nextTurn();
+  if (sim.over || sim.round === was || (sim.round !== 2 && sim.round !== 6)) return;
+  const turn = sim.round === 2 ? 0 : 1, pids = room.seats.map((s) => s.pid);
+  const help = (team, seat, q, opts) => { const r = q && AL.reinforcement(q, pids, { ...opts, turn }); if (r && sim.reinforce(team, seat, r.unit, r.lvl, r.from)) cast(room, { t: 'help', team, from: r.from, unit: r.unit }); };
+  if (room.kind === 'war') for (const team of [0, 1]) { const seat = sim.players.findIndex((p) => p.team === team); help(team, seat, P(sim.players[seat].pid || sim.players[seat].stands), { foe: WO.empire(team ? room.attacker : room.defender || room.foe) }); }
+  if (room.boss) { const seat = sim.players.findIndex((p) => p.pid); help(0, seat, P(sim.players[seat]?.pid), { pacts: true }); } // empires sworn to a raider send a soldier each time
 }
 function beginPhase(room) {
   const now = Date.now();
-  room.team = room.order.shift(); room.phase = 'plan'; room.until = now + TURN; room.aiAt = now + AI_MS;
-  room.seats.forEach((s, i) => { s.done = room.sim.players[i].team !== room.team; s.orders = 0; });
+  room.phase = 'plan'; room.until = now + TURN; room.aiAt = now + AI_MS;
   cast(room, { t: 'turn', st: room.sim.state(), ...phaseMsg(room) });
 }
-function autoplay(room, i) { const p = room.sim.players[i]; if (room.seats[i].pid) p.crafts = 0; plan(room.sim, i); }
-function endPhase(room) {
-  if (room.order.length) return beginPhase(room);
-  const ev = room.sim.resolve(), weight = ev.reduce((n, e) => n + ({ mv: 0.7, at: 1, ph: 4, ab: 2.5, die: 0.3, sp: 0.5, bo: 0.4 }[e[0]] || 0), 0);
-  const ms = FAST ? 10 : Math.round(Math.min(9000, 700 + weight * 210));
-  room.phase = 'resolve'; room.team = -1; room.until = Date.now() + ms;
-  cast(room, { t: 'resolve', ev, st: room.sim.state(), ms, round: room.sim.round, over: !!room.sim.over });
+const WEIGHT = { mv: 0.7, at: 1, ph: 4, ab: 2.5, die: 0.3, sp: 0.5, bo: 0.4, df: 0.6 };
+/** The seat on turn has taken its one action. The turn passes on, and everyone watches what happened: the action first, then what the next turn opens with. */
+function finishTurn(room, act) {
+  const { sim } = room, by = sim.turn;
+  passTurn(room);
+  const ev = sim.takeEvents(), weight = ev.reduce((n, e) => n + (WEIGHT[e[0]] || 0), 0), ms = FAST ? 10 : weight ? Math.round(Math.min(7000, 750 + weight * 260)) : 250;
+  room.phase = 'resolve'; room.until = Date.now() + ms;
+  cast(room, { t: 'resolve', by, act, ev, st: sim.state(), ms, round: sim.round, over: !!sim.over });
 }
+function autoplay(room, i) { const p = room.sim.players[i]; if (room.seats[i].pid) p.crafts = 0; return plan(room.sim, i); }
 function roomTick(room, now) {
-  if (room.sim.over && room.phase !== 'resolve') return settle(room);
-  if (room.phase === 'countdown') { if (now >= room.until) nextRound(room); return; }
-  if (room.phase === 'resolve') { if (now < room.until) return; return room.sim.over ? settle(room) : nextRound(room); }
-  let changed = false;
-  room.seats.forEach((s, i) => {
-    if (s.done) return;
-    const bot = s.left || (s.lostAt && now - s.lostAt > DROP_MS);
-    if (bot ? now < room.aiAt : now < room.until) return;
-    // AI seats, dropped players, and war defenders who never touched the board are played by AI. Anyone else just runs out of time.
-    if (bot || (room.kind === 'war' && room.sim.players[i].team === 1 && !s.orders)) autoplay(room, i);
-    s.done = changed = true;
-  });
-  if (room.seats.every((s) => s.done)) { if (changed) board(room); endPhase(room); } else if (changed) board(room);
+  const { sim } = room;
+  if (room.phase === 'countdown') { if (now >= room.until) { passTurn(room); sim.takeEvents(); beginPhase(room); } return; }
+  if (room.phase === 'resolve') { if (now >= room.until) { if (sim.over) settle(room); else beginPhase(room); } return; }
+  if (sim.turn === BOSS) { if (now >= room.aiAt) { sim.bossTurn(); finishTurn(room, 'boss'); } return; }
+  const i = sim.turn, s = room.seats[i], bot = s.left || (s.lostAt && now - s.lostAt > DROP_MS);
+  if (now < (bot ? room.aiAt : room.until)) return;
+  // AI plays its own seats, dropped players, and war defenders who let the clock run out. Anyone else who runs out of time passes.
+  finishTurn(room, bot || (room.kind === 'war' && sim.players[i].team === 1) ? autoplay(room, i) : 'timeout');
 }
 
 /* ------------------------------------------------------------------ result */
@@ -324,11 +320,9 @@ const validBoss = (b) => {
 };
 function mine(p) {
   const r = rooms.get(roomOf.get(p.pid)) || fail('No battle is running'), i = r.seats.findIndex((s) => s.pid === p.pid);
-  if (r.phase !== 'plan' || r.team !== r.sim.players[i].team) fail('Wait for your turn');
-  if (r.seats[i].done) fail('You already ended your turn');
+  if (r.phase !== 'plan' || r.sim.turn !== i) fail('Wait for your turn');
   return [r, i];
 }
-const order = (r, i, what) => { r.seats[i].orders++; board(r, what); };
 
 export const actions = {
   queue(p, { mode, boss, wager }) {
@@ -414,23 +408,18 @@ export const actions = {
     startWar(c);
   },
 
-  /* orders */
-  deploy(p, { unit, c, r }) { const [room, i] = mine(p), e = room.sim.deploy(i, String(unit), Number(c), Number(r)); if (e) fail(e); order(room, i, 'deploy'); },
-  strategy(p, { id, strat, target }) { const [room, i] = mine(p), e = room.sim.strategy(i, id, strat, target); if (e) fail(e); order(room, i, 'strategy'); },
+  /* One of these is a whole turn: it happens at once, and the turn passes to the next seat. */
+  deploy(p, { unit, c, r }) { const [room, i] = mine(p), e = room.sim.deploy(i, String(unit), Number(c), Number(r)); if (e) fail(e); finishTurn(room, 'deploy'); },
+  unit_action(p, { id, kind, targetId, c, r }) { const [room, i] = mine(p), e = room.sim.command(i, { id, kind, targetId, c, r }); if (e) fail(e); finishTurn(room, kind); },
   craft(p, { kind, c, r }) {
     const [room, i] = mine(p), e = room.sim.canCraft(i, String(kind), Number(c), Number(r)); if (e) fail(e);
     const cost = D.STRUCTURES[kind].cost;
     for (const [k, n] of Object.entries(cost)) if (p.mats[k] < n) fail(`You need ${n - p.mats[k]} more ${D.MAT_NAMES[k]}`);
     for (const [k, n] of Object.entries(cost)) WO.spend(p, k, n);
     const s = room.sim.build(i, kind, Number(c), Number(r));
-    H.changed(p); order(room, i, 'craft'); return { id: s.id };
+    H.changed(p); finishTurn(room, 'craft'); return { id: s.id };
   },
-  recall(p, { id }) {
-    const [room, i] = mine(p), e = room.sim.recall(i, id); if (typeof e === 'string') fail(e);
-    if (e.k === 's' && !p.devInfinite) { for (const [k, n] of Object.entries(D.STRUCTURES[e.kind].cost)) p.mats[k] += n; H.changed(p); }
-    order(room, i, 'recall');
-  },
-  end_turn(p) { const [room, i] = mine(p); room.seats[i].done = true; if (room.seats.every((s) => s.done)) endPhase(room); else board(room); },
+  end_turn(p) { const [room] = mine(p); finishTurn(room, 'pass'); },
   surrender(p) {
     const r = rooms.get(roomOf.get(p.pid)) || fail('No battle is running'), i = r.seats.findIndex((s) => s.pid === p.pid), team = r.sim.players[i].team;
     const others = r.seats.some((s, j) => j !== i && s.pid && !s.left && r.sim.players[j].team === team);

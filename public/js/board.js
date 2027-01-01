@@ -45,6 +45,10 @@ export class Board {
     return [this.team ? D.COLS - 1 - c : c, r];
   }
   basePos(team) { const mine = team === this.team; if (this.tall) return [this.w / 2, mine ? Math.min(this.h - 20, this.oy + this.ch * (D.COLS + 1.3)) : this.oy - this.ch * 0.12]; return [mine ? this.ox - this.cw * 0.95 : this.ox + this.cw * (D.COLS + 0.95), this.oy + this.ch * 3.9]; }
+  /** The side whose keep is drawn at this point, or null. Tiles come first where the two meet. */
+  baseAt(x, y) { if (this.tile(x, y)) return null; const s = this.baseSize(), i = [0, 1].findIndex((k) => { const [a, b] = this.basePos(k); return Math.abs(x - a) < s * 0.7 && y > b - s * 1.1 && y < b + s * 0.3; }); return i < 0 || (i && this.boss) ? null : i; }
+  /** A keep that can be attacked or defended right now. */
+  glowBase(team, color, t) { const g = this.g, s = this.baseSize(), [x, y] = this.basePos(team); g.save(); g.translate(x, y - s * 0.06); g.scale(1, 0.36); g.globalAlpha = 0.75 + Math.sin(t * 5) * 0.25; g.strokeStyle = color; g.lineWidth = 5; g.beginPath(); g.arc(0, 0, s * (0.62 + Math.sin(t * 5) * 0.02), 0, TAU); g.stroke(); g.fillStyle = color + '55'; g.fill(); g.restore(); }
   baseSize() { return this.tall ? this.ch * 2.1 : Math.min(this.cw * 1.75, this.ch * 2.6); }
   rect(c, r) { const [x, y] = this.pos(c, r); return [x - this.cw / 2, y - this.ch / 2, this.cw, this.ch]; }
 
@@ -131,7 +135,7 @@ export class Board {
     if (e.dying) return; const g = this.g, ally = e.t === this.team, s = this.size, w = s * (e.boss ? 0.9 : 0.62), x = e.x - w / 2, y = e.u === 'bridge' ? e.y - 4 : e.y + this.ch * 0.41, h = Math.max(5, s * 0.075), f = Math.max(0, e.hp / e.max);
         g.fillStyle = '#0c0f17'; g.beginPath(); g.roundRect(x - 2, y - 2, w + 4, h + 4, 4); g.fill(); g.strokeStyle = '#c99a48'; g.lineWidth = 1; g.stroke(); g.fillStyle = ally ? '#5fd18a' : '#ff6b7b'; g.fillRect(x, y, w * f, h); g.fillStyle = '#ffffff55'; g.fillRect(x, y, w * f, h * 0.35);
     if (e.sh) { g.fillStyle = '#9fdcff'; g.fillRect(x, y, w * Math.min(1, e.sh / e.max), h * 0.45); }
-    if (e.k === 'u' && !e.boss && ally) { const c = { advance: '#f0c04c', hold: '#6fb2ff', target: '#ff8a5c', siege: '#c48bff' }[e.st]; g.fillStyle = '#0c0f17'; g.beginPath(); g.arc(x - 3, y + h / 2, h * 1.05, 0, TAU); g.fill(); g.fillStyle = c; g.beginPath(); g.arc(x - 3, y + h / 2, h * 0.72, 0, TAU); g.fill(); g.fillStyle = '#14120f'; g.font = `800 ${Math.round(h * 1.15)}px system-ui`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(e.st[0].toUpperCase(), x - 3, y + h / 2 + 0.5); }
+    if (e.st === 'hold') { const a = x - 4, b = y + h / 2, q = h * 1.35; g.beginPath(); g.moveTo(a - q, b - q); g.lineTo(a + q, b - q); g.quadraticCurveTo(a + q, b + q * 0.6, a, b + q * 1.3); g.quadraticCurveTo(a - q, b + q * 0.6, a - q, b - q); g.fillStyle = '#6fb2ff'; g.fill(); g.strokeStyle = '#0c0f17'; g.lineWidth = 2; g.stroke(); } // a shield while defending
   }
   /** Daily weather, painted over the whole field. */
   drawWeather(t) { this.sky.draw(this.g, this.w, this.h, t); }

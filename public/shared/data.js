@@ -19,15 +19,29 @@ export const MATCH_WAIT_MS = 25000;
 // Team 0 holds the left edge, team 1 the right. Two river columns split the board; two stone causeways
 // are open to everyone, and the other lanes need a Team Bridge.
 export const COLS = 10, ROWS = 5, RIVER = [4, 5], CAUSEWAYS = [1, 3], ZONE = 4;
-export const TURN_SECONDS = 35, MAX_ROUNDS = 18, BOSS_ROUNDS = 24, DRUMS_FROM = 5, MAX_CP = 12, UNIT_CAP = 9;
+export const TURN_SECONDS = 35, MAX_ROUNDS = 30, BOSS_ROUNDS = 36, DRUMS_FROM = 10, MAX_CP = 12, UNIT_CAP = 9;
 export const isRiver = (c) => c === RIVER[0] || c === RIVER[1];
 export const inZone = (team, c) => (team === 0 ? c < ZONE : c >= COLS - ZONE);
 export const cheb = (a, b) => Math.max(Math.abs(a.c - b.c), Math.abs(a.r - b.r));
-/** War drums: from round 5 every blow lands harder, so sieges always break. */
+/** War drums: from round 10 every blow lands harder, so sieges always break. */
 export const drums = (round) => 1 + 0.15 * Math.max(0, round - DRUMS_FROM + 1);
-/** Command Points received at the start of a round. */
-export const cpGain = (round, spire = 1) => (round === 1 ? 7 : round < 5 ? 4 : round < 10 ? 5 : 6) + Math.floor((spire - 1) / 4);
+/** Command Points a player receives at the start of each of their turns. Fractions carry over to the next turn. */
+export const cpGain = (round, spire = 1) => (round === 1 ? 7 : 1.5) + 0.1 * (spire - 1);
+/** Extra Command Points a better spire brings to the first turn. */
+export const cpOpening = (spire = 1) => Math.floor((spire - 1) / 2);
 
+/** What one unit can do with a turn. A turn is one of these, one deployment, one structure, or a pass. */
+export const UNIT_ACTIONS = {
+  attack:  { name: 'Attack', icon: 'battle', desc: 'Strike a foe in range, or one step away.' },
+  defend:  { name: 'Defend', icon: 'armory', desc: 'Guard an ally or your base: take every blow aimed at it until your next turn, with a shield and 25% stronger defence. Tap the unit itself to brace.' },
+  advance: { name: 'Advance', icon: 'boot', desc: 'Move to a lit tile. Press again to march straight ahead.' },
+};
+// Only one soldier strikes each turn, so an ordered blow lands harder than the soldier's plain damage, above all on a base or a boss.
+export const BLOW = 1.25, SIEGE_BLOW = 4.5;
+export const blow = (t) => (t.base || t.boss ? SIEGE_BLOW : BLOW);
+export const GUARD_SHIELD = 0.15; // a defender raises a shield worth this much of its health
+
+/** Standing orders for Tactics.resolve(), which plays a whole round at once in tests. */
 export const STRATEGIES = {
   advance: { name: 'Advance', icon: 'battle', desc: 'March forward and attack the nearest foe or base.' },
   hold:    { name: 'Hold', icon: 'armory', desc: 'Stay put, guard the lane, and take 25% stronger defence.' },
@@ -36,13 +50,13 @@ export const STRATEGIES = {
 };
 export const STRUCTURES = {
   bridge: { name: 'Team Bridge', cost: { wood: 30, stone: 20 }, hp: 900, desc: 'Spans the river. Only your team can cross it.' },
-  cannon: { name: 'Field Cannon', cost: { iron: 30, wood: 20 }, hp: 650, dmg: 190, range: 6, splash: true, desc: 'Fires a heavy blast at ground troops every round.' },
+  cannon: { name: 'Field Cannon', cost: { iron: 30, wood: 20 }, hp: 650, dmg: 190, range: 6, splash: true, desc: 'Fires a heavy blast at ground troops when your turn begins.' },
   wall:   { name: 'Stone Wall', block: true, cost: { stone: 25 }, hp: 1200, desc: 'Blocks the lane and soaks up hits.' },
-  tower:  { name: 'Arrow Watchtower', cost: { wood: 30, iron: 15 }, hp: 650, dmg: 130, range: 4, air: true, desc: 'Shoots ground and flying enemies every round.' },
+  tower:  { name: 'Arrow Watchtower', cost: { wood: 30, iron: 15 }, hp: 650, dmg: 130, range: 4, air: true, desc: 'Shoots ground and flying enemies when your turn begins.' },
   // Unlocked by raising the fort. `fort` is the Fort Level that opens the plans.
   bulwark:  { name: 'Iron Bulwark', fort: 21, block: true, cost: { stone: 45, iron: 40 }, hp: 2800, desc: 'A riveted wall that holds more than twice as long as stone.' },
-  steamgun: { name: 'Steam Cannon', short: 'Steam Gun', fort: 26, cost: { iron: 70, wood: 30 }, hp: 950, dmg: 280, range: 6, splash: true, desc: 'A boiler-fed gun. Heavy blasts at ground troops every round.' },
-  turret:   { name: 'Steel Turret', fort: 36, cost: { iron: 110, stone: 35 }, hp: 1400, dmg: 330, range: 6, air: true, proj: 'bolt', desc: 'Armored and accurate. Shoots ground and flying enemies every round.' },
+  steamgun: { name: 'Steam Cannon', short: 'Steam Gun', fort: 26, cost: { iron: 70, wood: 30 }, hp: 950, dmg: 280, range: 6, splash: true, desc: 'A boiler-fed gun. Heavy blasts at ground troops when your turn begins.' },
+  turret:   { name: 'Steel Turret', fort: 36, cost: { iron: 110, stone: 35 }, hp: 1400, dmg: 330, range: 6, air: true, proj: 'bolt', desc: 'Armored and accurate. Shoots ground and flying enemies when your turn begins.' },
   radar:    { name: 'Radar Array', short: 'Radar', fort: 41, cost: { iron: 90, food: 45 }, hp: 800, boost: 0.25, desc: 'Spots for your gunners: fort guns and crafted guns hit 25% harder while it stands.' },
   aegis:    { name: 'Aegis Spire', short: 'Aegis', fort: 46, cost: { iron: 120, stone: 80, food: 60 }, hp: 1100, ward: 170, desc: 'Shields every ally within 2 tiles each round.' },
 };
@@ -295,7 +309,7 @@ export function traits(u) {
   if (u.chain) o.push(`Lightning leaps to ${u.chain} more enemies`);
   if (u.thorns) o.push(`Reflects ${pc(u.thorns)} of melee damage`);
   if (u.firstStrike) o.push(`First hit deals ${u.firstStrike}x damage`);
-  if (u.charge) o.push(`Deals ${u.charge.mult}x damage after moving 2 tiles`);
+  if (u.charge) o.push(`Deals ${u.charge.mult}x damage after a run of 2 tiles`);
   if (u.leech) o.push(`Heals for ${pc(u.leech)} of damage dealt`);
   if (u.regen) o.push('Regenerates health each round');
   if (u.deathBlast) o.push('Explodes on death');
@@ -313,20 +327,20 @@ export function traits(u) {
 const perk = (name, v, desc, plural) => ({ name, v, desc, plural });
 export const PERKS = {
   vowblade:     perk('One Step Longer', [12, 18, 24, 30], (n) => `The first killing blow each battle fails. It stands back up with ${n}% health.`),
-  reedbow:      perk('Gap in the Plate', [15, 20, 25, 35], (n) => `Arrows pierce shields, Hold, and armor perks, and hit Tanks ${n}% harder.`),
+  reedbow:      perk('Gap in the Plate', [15, 20, 25, 35], (n) => `Arrows pierce shields, Defend, and armor perks, and hit Tanks ${n}% harder.`),
   gatewarden:   perk('Hinge and Bar', [15, 20, 25, 30], (n) => `Takes ${n}% less damage from everything.`),
   thistle:      perk('Too Small to Hit', [50, 60, 70, 80], (n) => `Takes ${n}% less damage from blasts and splash.`, 'Thistle Imps'),
   emberacolyte: perk('Coals in the Collar', [30, 38, 46, 55], (n) => `Its target keeps burning for ${n}% of the hit at the end of the round.`),
   mossmender:   perk('Deep Moss', [20, 30, 40, 55], (n) => `Healing reaches 1 tile farther and mends ${n}% more.`),
   logtrundler:  perk('Downhill Start', [20, 28, 36, 45], (n) => `Hits structures and bases ${n}% harder.`),
   pikeline:     perk('Points Out', [35, 45, 55, 70], (n) => `Stabs melee attackers first, for ${n}% of its own damage.`, 'Pikeline Militia'),
-  kestrel:      perk('Borrowed Wind', [15, 20, 25, 35], (n) => `Flies 1 tile farther, and hits ${n}% harder after flying 3 tiles or more.`),
+  kestrel:      perk('Borrowed Wind', [15, 20, 25, 35], (n) => `Flies 1 tile farther, and hits ${n}% harder after a run of 3 tiles or more.`),
   harpooner:    perk('Reel Them In', [15, 20, 28, 36], (n) => `Hits distant foes ${n}% harder and drags them 1 tile closer.`),
   ironbriar:    perk('Long Thorns', [10, 15, 20, 28], (n) => `Reflects ${n}% more damage, and ranged attackers feel the thorns too.`),
   hexweaver:    perk('Knotted Nerves', [18, 22, 26, 32], (n) => `Everyone caught in the hex deals ${n}% less damage with their next attack.`),
   duskblade:    perk('Second Shadow', [15, 22, 30, 40], (n) => `The first hit lands ${n}% harder, and every kill readies it again.`),
   galewright:   perk('Forked Sky', [70, 78, 86, 100], (n) => `Lightning leaps to 1 more enemy, and each leap deals ${n}% damage instead of 60%.`),
-  ballista:     perk('Braced Frame', [18, 25, 32, 40], (n) => `Hits ${n}% harder in any round it does not move.`),
+  ballista:     perk('Braced Frame', [18, 25, 32, 40], (n) => `Hits ${n}% harder when it strikes without moving first.`),
   dawnchanter:  perk('Second Verse', [10, 20, 30, 45], (n) => `Shields come every 2nd round instead of every 3rd, and are ${n}% stronger.`),
   cinderdrake:  perk('Wide Wake', [25, 32, 40, 50], (n) => `The blast spreads 2 tiles, dealing ${n}% damage in the outer ring.`, 'Cinderdrake Magi'),
   sunlance:     perk('Clean Through', [50, 60, 70, 85], (n) => `A charge also runs through foes up to 2 tiles behind the target for ${n}% damage.`),
@@ -340,14 +354,14 @@ export const PERKS = {
   wyrmling:     perk('Growing Appetite', [4, 5, 6, 8], (n) => `Hits ${n}% harder for every round it has been on the field, up to 5 rounds.`),
   lantern:      perk('Steady Flame', [6, 9, 12, 16], (n) => `Its light lends ${n}% more damage, and clears slows, burns, hexes, and frost from allies within 2 tiles each round.`),
   houndmaster:  perk('Full Kennel', [15, 25, 35, 50], (n) => `Brings 1 more tracker, and they all have ${n}% more health and damage.`),
-  tollkeeper:   perk('Second Payment', [35, 45, 55, 70], (n) => `A second charge goes off on the same spot at the start of the next clash for ${n}% damage.`),
+  tollkeeper:   perk('Second Payment', [35, 45, 55, 70], (n) => `A second charge goes off on the same spot at the start of your next turn for ${n}% damage.`),
   crownless:    perk('No Crown but Ours', [8, 10, 13, 17], (n) => `Each kill shields the Marshal and allies within 2 tiles for ${n}% of the Marshal's full health.`, 'Crownless Marshals'),
-  hedgespear:   perk('Set the Spear', [18, 24, 30, 40], (n) => `Hits ${n}% harder against any foe that moved this clash or the last one.`),
+  hedgespear:   perk('Set the Spear', [18, 24, 30, 40], (n) => `Hits ${n}% harder against any foe that moved this round or the last one.`),
   slinger:      perk('Skipping Stone', [40, 50, 60, 75], (n) => `The stone skips on to one more foe within 2 tiles of the target for ${n}% damage.`),
   quiltcoat:    perk('Seven Coats', [18, 24, 30, 40], (n) => `Arrives with a shield worth ${n}% of its health.`, 'Quiltcoat Axemen'),
   ditchgoblin:  perk('Gang Up', [12, 16, 20, 26], (n) => `Hits ${n}% harder for each other ally standing next to the target, up to 3.`, 'Ditchwater Goblins'),
   hedgewitch:   perk('Kettle Broth', [6, 8, 10, 13], (n) => `Each round the most wounded ally within 2 tiles recovers ${n}% of its full health.`, 'Granny Nettlewicks'),
-  drummer:      perk('Hold the Beat', [10, 14, 18, 24], (n) => `Allies within 2 tiles that are on Hold take ${n}% less damage.`),
+  drummer:      perk('Hold the Beat', [10, 14, 18, 24], (n) => `Allies within 2 tiles that are defending take ${n}% less damage.`),
   candlecap:    perk('Undermine', [15, 20, 26, 34], (n) => `Hitting a battlefield structure also shakes the enemy base for ${n}% of the blow.`),
   fenwatch:     perk('Zeroed In', [12, 16, 20, 26], (n) => `Every shot in a row at the same target hits ${n}% harder than the last, up to 3 times.`),
   rubblecart:   perk('Spare Stones', [8, 11, 14, 18], (n) => `Each round it patches your structures within 2 tiles for ${n}% of their full health.`),
@@ -355,7 +369,7 @@ export const PERKS = {
   falconer:     perk('Loose the Hawk', [22, 28, 34, 44], (n) => `At the end of each round the hawk strikes the weakest foe anywhere for ${n}% of the Falconer's damage.`),
   hoarfrost:    perk('Hard Freeze', [18, 24, 30, 40], (n) => `Hits ${n}% harder against any foe that was slowed this round or the last one.`),
   brasshold:    perk('Take the Blow', [18, 23, 28, 35], (n) => `Steps in front of allies next to it, taking ${n}% of every hit aimed at them.`),
-  dunecaller:   perk('Scouring Sand', [18, 24, 30, 40], (n) => `Strips shields from every soldier it hits, and hits shielded foes and foes on Hold ${n}% harder.`),
+  dunecaller:   perk('Scouring Sand', [18, 24, 30, 40], (n) => `Strips shields from every soldier it hits, and hits shielded and defending foes ${n}% harder.`),
   almoner:      perk('Catching', [15, 19, 23, 30], (n) => `Poisons its target for ${n}% of the hit in each of the next 3 rounds. If a poisoned foe falls, the poison jumps to foes next to it.`),
   kegbelly:     perk('Point Blank', [20, 26, 32, 42], (n) => `Hits a foe right in front of it ${n}% harder and knocks it back 1 tile.`),
   veilstalker:  perk('Hard to Pin', [22, 28, 34, 42], (n) => `Takes ${n}% less damage from ranged attacks, towers, and cannons.`),
@@ -375,9 +389,9 @@ export const PERKS = {
   sunforged:    perk('Second Noon', [16, 21, 26, 34], (n) => `Once per battle, falling below half health relights its core and restores ${n}% of its full health.`),
   ringblade:    perk('The Way Back', [45, 55, 65, 80], (n) => `The ring cuts every foe standing between the Dancer and the target for ${n}% damage.`),
   undertow:     perk('Crowded Waters', [7, 9, 11, 15], (n) => `Hits ${n}% harder for every extra foe caught in the wave.`),
-  bramblehold:  perk('Deep Roots', [4, 5, 6, 8], (n) => `While on Hold it regrows ${n}% of its full health every round.`),
+  bramblehold:  perk('Deep Roots', [4, 5, 6, 8], (n) => `While defending it regrows ${n}% of its full health every round.`),
   dawnwing:     perk('Carry Their Names', [8, 10, 12, 16], (n) => `Hits ${n}% harder for every ally that has fallen within 3 tiles of it, up to 5.`),
-  hornmarshal:  perk('Sound the Charge', [10, 13, 16, 21], (n) => `Allies within 2 tiles hit ${n}% harder in any round they moved 2 tiles or more.`, 'Hornmarshals of the Red Host'),
+  hornmarshal:  perk('Sound the Charge', [10, 13, 16, 21], (n) => `Allies within 2 tiles hit ${n}% harder after a run of 2 tiles or more.`, 'Hornmarshals of the Red Host'),
   unburied:     perk('Rise, My Host', [12, 15, 18, 24], (n) => `Every soldier he fells rises on your side as a Barrow Levy with ${n}% of his health and damage.`, 'Unburied Kings'),
   coralregent:  perk('Living Reef', [4, 5, 6, 8], (n) => `Takes ${n}% less damage for every round it has been on the field, up to 4 rounds.`, 'Regents of the Drowned Reef'),
   everember:    perk('From the Ashes', [20, 26, 32, 42], (n) => `The first time it falls, it bursts over foes within 1 tile for its full damage and rises again with ${n}% health.`, 'Everembers'),
@@ -436,7 +450,7 @@ export const FACILITIES = {
   forge: { name: 'War Forge', desc: 'Keener steel for every soldier in the field.',
     stats: (l) => [['Troop damage', `+${(l - 1) * 4}%`]] },
   spire: { name: 'Command Spire', desc: 'Signal fires that carry more orders each turn.',
-    stats: (l) => [['Command Points per turn', `+${Math.floor((l - 1) / 4)}`], ['Opening Command Points', `+${Math.floor((l - 1) / 4) + Math.floor((l - 1) / 2)}`]] },
+    stats: (l) => [['Command Points per turn', `+${((l - 1) / 10).toFixed(1)}`], ['Opening Command Points', `+${cpOpening(l)}`]] },
   walls: { name: 'Masons\' Yard', desc: 'Thicker stone for your base and everything you craft.',
     stats: (l) => [['Base and structure HP', `+${(l - 1) * 4}%`]] },
 };
@@ -522,7 +536,7 @@ export const BOSSES = {
   },
 };
 // Turn-based health and damage tuning, checked with `npm run balance`.
-export const TOUGHNESS = { grubnok: 1.2, vesska: 0.95, kaelvhorr: 1.05, madrigal: 1.35, oruvaal: 0.75, season: 1.5 };
+export const TOUGHNESS = { grubnok: 1.3, vesska: 1.55, kaelvhorr: 1.7, madrigal: 2.8, oruvaal: 1.25, season: 2.5 };
 for (const [id, n] of Object.entries(TOUGHNESS)) if (BOSSES[id]) { BOSSES[id].hp = Math.round(BOSSES[id].hp * n / 100) * 100; BOSSES[id].dmg = Math.round(BOSSES[id].dmg * 1.5); }
 export const BOSS_IDS = Object.keys(BOSSES);
 /** A second exclusive soldier joins whoever has beaten the same tyrant this many times. */
@@ -541,7 +555,7 @@ const q = (id, name, m, goal, reward) => ({ id, name, m, goal, reward });
 export const DAILY_POOL = [
   q('d_win', 'Win 3 battles', 'wins', 3, { gold: 250, gems: 10 }),
   q('d_play', 'Fight 4 battles', 'battles', 4, { gold: 200, gems: 8 }),
-  q('d_deploy', 'Deploy 25 units', 'deploys', 25, { gold: 200, shards: 15 }),
+  q('d_deploy', 'Deploy 12 units', 'deploys', 12, { gold: 200, shards: 15 }),
   q('d_tower', 'Craft 4 battlefield structures', 'crafts', 4, { gold: 220, stone: 60, wood: 60 }),
   q('d_upgrade', 'Upgrade soldiers 2 times', 'upgrades', 2, { shards: 20, gems: 6 }),
   q('d_2v2', 'Play a 2v2 match', 'matches2v2', 1, { gold: 180, recruits: 20 }),
@@ -564,7 +578,7 @@ export function dailyQuests(day) {
 export const STORY = [
   { name: 'Chapter I: The First Banner', text: 'A burned village, a borrowed standard, and volunteers who can almost march.', quests: [
     q('s1_1', 'Win your first battle', 'wins', 1, { gold: 300, gems: 20 }),
-    q('s1_2', 'Deploy 15 units', 'deploys', 15, { gold: 250, recruits: 40 }),
+    q('s1_2', 'Deploy 8 units', 'deploys', 8, { gold: 250, recruits: 40 }),
     q('s1_3', 'Upgrade soldiers 2 times', 'upgrades', 2, { shards: 30, gems: 20 }),
     q('s1_4', 'Craft 5 battlefield structures', 'crafts', 5, { gold: 300, unit: 'lantern' }),
   ] },
@@ -654,6 +668,13 @@ export const GOLD_ITEMS = {
 };
 export const BOOST_BATTLES = 5;
 export const SPIN_PRICE = 30;
+
+export const GOLD_BUNDLES = {
+  gold_s:  { name: 'Sack of Gold',   gems: 100,  gold: 1000 },
+  gold_m:  { name: 'Coffer of Gold', gems: 450,  gold: 5000 },
+  gold_l:  { name: 'Treasury Chest', gems: 850,  gold: 10000 },
+  gold_xl: { name: "King's Mint",    gems: 4000, gold: 50000 },
+};
 
 export const GEM_BUNDLES = {
   pouch:   { name: 'Pouch of Gems', gems: 200, cents: 199 },

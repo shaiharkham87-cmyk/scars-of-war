@@ -144,7 +144,7 @@ on('match_start', (m) => {
   view = new BattleView($('#battle'), m, { mats: S.p.mats, skins: S.p.equip, leave: () => modal(`<h2>Surrender this battle?</h2><p>It counts as a loss and pays almost nothing.${m.stake.type !== 'friendly' ? ` You will lose your stake: ${wagerText(m.stake)}.` : ''}</p><div class="row"><button class="btn big" data-act="close">Keep fighting</button><button class="btn big crimson" data-act="surrender">Surrender</button></div>`) });
   if (location.search.includes('debug')) window.__view = view;
 });
-on('turn', (m) => view?.onTurn(m)); on('board', (m) => view?.onBoard(m)); on('resolve', (m) => view?.onResolve(m)); on('help', (m) => view?.onHelp(m));
+on('turn', (m) => view?.onTurn(m)); on('resolve', (m) => view?.onResolve(m)); on('help', (m) => view?.onHelp(m));
 on('match_abort', (m) => { endView(); toast(m.reason, 'bad'); });
 function endView() { view?.destroy(); view = null; $('#app').inert = false; matchChat(false); music('menu'); render(); load(S.tab); }
 function stakeLine(s) { if (!s || s.type === 'friendly') return ''; const what = s.type === 'land' ? `${s.land.length || s.amount} ${(s.land.length || s.amount) === 1 ? 'territory' : 'territories'}${s.land.length ? ` (${s.land.map(tileName).join(', ')})` : ''}` : s.type === 'gems' ? `${num(s.amount)} earned gems` : `${num(s.amount)} ${D.MAT_NAMES[s.mat]}`; return `<p class="stakeline ${s.draw ? '' : s.won ? 'ok' : 'bad'}">${s.draw ? 'Draw. Your stake was returned.' : `${s.won ? 'Wager won' : 'Wager lost'}: ${esc(what)}`}</p>`; }
@@ -267,7 +267,8 @@ const A = {
   buyskin: async (id) => { await act('buySkin', { skin: id }); sfx('upgrade'); toast(`${(D.SKINS[id] || D.CASTLES[id]).name} bought and equipped`, 'good'); },
   equip: async (id) => { await act('equipSkin', { skin: id }); sfx('card'); }, equipclose: async (id) => { await act('equipSkin', { skin: id }); sfx('upgrade'); closeModal(); }, unequip: async (id) => { await act('equipSkin', { skin: null, unit: id }); sfx('card'); },
   buyitem: async (id) => { const r = await act('buyItem', { item: id }); sfx('coin'); toast(r.reward ? `${D.GOLD_ITEMS[id].name}: ${Object.entries(r.reward).map(([k, v]) => `+${num(v)} ${k}`).join(', ')}` : `${D.GOLD_ITEMS[id].name} active for ${r.left} battles`, 'good'); },
-  buyspin: async () => { const r = await act('buySpin'); sfx('coin'); toast(`Extra spin added. You have ${r.extra}.`, 'good'); },
+  buygold: async (id) => { const r = await act('buyGold', { bundle: id }); sfx('coin'); toast(`+${num(r.gold)} Gold`, 'good'); },
+    buyspin: async () => { const r = await act('buySpin'); sfx('coin'); toast(`Extra spin added. You have ${r.extra}.`, 'good'); },
   dospin: async () => {
     if (spinning) return; spinning = true; $('#spinbtn').disabled = true;
     try {
@@ -302,7 +303,7 @@ document.addEventListener('submit', async (e) => {
       try { await act('setup_flag', { name: $('#s-flag').value, player: $('#s-name').value, flag: F.f }); } catch (x) { err.textContent = x.message; return; }
       if (F.blob) await sendFlag(F.blob).catch((x) => toast(`${x.message}. Your designed flag is flying instead.`, 'bad'));
       $('#intro').hidden = true; $('#intro').innerHTML = ''; $('#app').inert = false; $('#chatbox').hidden = false; sfx('victory'); render(); load('home');
-      modal(`<div class="hello"><div class="trio">${['gatewarden', 'vowblade', 'reedbow'].map((u) => `<canvas class="pt live" data-unit="${u}"></canvas>`).join('')}</div><h2>${esc(S.p.flag.name)} rises</h2><p>You start with a timber fort, a handful of weak soldiers, and three scraps of land. Each round you deploy, set orders, and craft, then press End Turn and watch it unfold.</p><button class="btn big gold" data-act="firstfight">Fight a first battle</button><button class="btn" data-act="close">Look around first</button></div>`);
+      modal(`<div class="hello"><div class="trio">${['gatewarden', 'vowblade', 'reedbow'].map((u) => `<canvas class="pt live" data-unit="${u}"></canvas>`).join('')}</div><h2>${esc(S.p.flag.name)} rises</h2><p>You start with a timber fort, a handful of weak soldiers, and three scraps of land. Battles go turn by turn, like chess. Each turn you take one action: deploy a soldier, build something, or tap one of your units to attack, defend, or advance.</p><button class="btn big gold" data-act="firstfight">Fight a first battle</button><button class="btn" data-act="close">Look around first</button></div>`);
     }
     if (f === 'reflag') { if (F.blob) await sendFlag(F.blob); else await act('flag_design', { flag: F.f }); closeModal(); sfx('horn'); toast('Your new flag is flying', 'good'); }
     if (f === 'invite') { const r = await act('flag_invite', { who: $('#inv-name').value }); $('#inv-name').value = ''; toast(`${r.name} was invited`, 'good'); }

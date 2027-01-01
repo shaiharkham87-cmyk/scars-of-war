@@ -1,5 +1,6 @@
-// AI commanders. They issue the same orders through the same engine calls a person uses.
+// AI commanders. They take one action a turn, through the same engine calls a person uses.
 import * as D from '../public/shared/data.js';
+import { BOSS } from './tactics.js';
 
 const pick = (a) => a[(Math.random() * a.length) | 0];
 const NAMES = ['Aldric Fenmoor', 'Sable Winterrow', 'Torv Ashgate', 'Ysolde Karr', 'Brannoch Vey', 'Ottiline Marsh', 'Perrin Oxhollow', 'Mirelle Stroud',
@@ -20,64 +21,85 @@ export function aiDeck(avgLevel = 1, difficulty = 'normal') {
 }
 export function makeAI({ team, level = 1, difficulty = 'normal', facility = 1, tier = 1, fort = D.firstLevel(tier), name, deck, skins, flag = null }) {
   const d = D.DIFFICULTY[difficulty] || D.DIFFICULTY.normal, lvl = Math.max(1, Math.min(D.MAX_UNIT_LEVEL, Math.round(level + d.lvl))), cards = deck || aiDeck(lvl, difficulty);
-  return { pid: null, name: name || pick(NAMES), team, deck: cards, levels: Object.fromEntries(cards.map((c) => [c, lvl])), forge: facility, spire: 1, walls: facility, slots: D.fort(fort).slots, fort, skins: skins || {}, cpMul: d.cp, crafts: d.crafts, flag: flag || { name: 'Free Company', v: 0, c1: pick(D.FLAG_COLORS.slice(0, 8)), c2: pick(['#f4efe2', '#171b24']), p: pick(D.FLAG_PATTERNS), e: pick(D.FLAG_EMBLEMS.slice(0, 8)) } };
+  return { pid: null, name: name || pick(NAMES), team, deck: cards, levels: Object.fromEntries(cards.map((c) => [c, lvl])), forge: facility, spire: 1, walls: facility, slots: D.fort(fort).slots, fort, skins: skins || {}, cpMul: d.cp, crafts: d.crafts, difficulty, flag: flag || { name: 'Free Company', v: 0, c1: pick(D.FLAG_COLORS.slice(0, 8)), c2: pick(['#f4efe2', '#171b24']), p: pick(D.FLAG_PATTERNS), e: pick(D.FLAG_EMBLEMS.slice(0, 8)) } };
 }
 
-/** Spend one turn for a seat. Crafting uses the seat's own field stores, never a real player's materials. */
+/* What an action is worth. Everything is measured in the same coin: a soldier is worth 100 per Command Point it cost. */
+const worth = (e) => (e.k === 's' ? 220 + D.STRUCTURES[e.kind].hp / 20 : Math.max(1, D.UNITS[e.unit]?.cost || 1) * 100);
+const ready = (sim, e) => { const u = D.UNITS[e.unit]; return e.atk * sim.form(e).mul * (1 + e.grow) * D.drums(sim.round) * (u.count > 1 ? Math.ceil((e.hp / e.max) * u.count) / u.count : 1) * (e.first ? u.firstStrike : 1); };
+const against = (e, t) => D.blow(t) * (D.UNITS[e.unit].targets === 'tower' && t.k === 'u' && !t.boss ? 0.4 : 1);
+
+function strikeValue(sim, e, t, power) {
+  const dmg = power * against(e, t);
+  if (t.base) { const b = sim.bases[t.team]; return dmg >= b.hp ? 1e6 : 220 + (dmg / b.max) * 2200; }
+  if (t.boss) return 200 + (dmg / t.max) * 4000;
+  const hp = t.hp + (t.sh || 0), splash = D.UNITS[e.unit].splash ? sim.units(t.team).filter((x) => x !== t && D.cheb(x, t) <= 1).length * 50 : 0;
+  return 60 + worth(t) * (Math.min(dmg, hp) / t.max) + (dmg >= hp ? worth(t) * 0.5 + 60 : 0) + (D.UNITS[t.unit]?.heal ? 40 : 0) + splash;
+}
+
+/** Choose and carry out the single best action for a seat. Returns what it did. Crafting uses the seat's own field stores, never a real player's materials. */
 export function plan(sim, seat) {
-  const p = sim.players[seat], me = p.team, foes = sim.units(1 - me), mine = sim.units(me), boss = !!sim.boss;
-  const fwd = (c) => (me === 0 ? c : D.COLS - 1 - c); // 0 = my back line
-  const col = (d) => (me === 0 ? d : D.COLS - 1 - d);
-  const near = foes.filter((e) => fwd(e.c) <= 5);
-  const lane = (near.length ? near : foes).reduce((a, e) => { a[e.r] += e.hp; return a; }, [0, 0, 0, 0, 0]);
-  if (!p.focus || sim.round % 4 === 0) p.focus = pick(D.CAUSEWAYS);
-  // Meet the largest threat; otherwise keep massing on one crossing.
-  const danger = near.length ? lane.indexOf(Math.max(...lane)) : p.focus;
+  const p = sim.players[seat], me = p.team, foes = sim.units(1 - me), mine = sim.units(me), own = mine.filter((e) => e.seat === seat), boss = sim.boss;
+  const fwd = (c) => (me === 0 ? c : D.COLS - 1 - c), col = fwd; // 0 = my back line, and the same sum turns a depth back into a column
+  const near = foes.filter((e) => fwd(e.c) <= 5 && !e.boss), noise = { easy: 130, hard: 8 }[p.difficulty] ?? 30, moves = [], add = (score, what, run) => moves.push({ score: score + sim.random() * noise, what, run });
+  const power = new Map([...mine, ...foes].filter((e) => !e.boss).map((e) => [e, ready(sim, e)])); if (boss) power.set(boss, boss.atk * D.drums(sim.round));
+  /** The heaviest single blow the enemy could land on this spot next turn. */
+  const threat = (t, c, r) => { const at = t.base ? t : { ...t, c, r }; return foes.reduce((m, f) => (sim.dist(f, at) <= (f.boss ? f.rng : sim.form(f).rng + 1) && (f.boss || sim.canHit(f, t)) ? Math.max(m, power.get(f) * (f.boss ? 1 : against(f, t))) : m), 0); };
 
-  const air = foes.some((e) => e.fly);
-  for (let guard = 0; guard < 8; guard++) {
-    const can = p.deck.filter((id) => D.UNITS[id].cost <= p.cp && !p.used.includes(id) && (!p.stock || sim.fielded(seat, id) < (p.stock[id] || 0)));
-    if (!can.length) break;
-    const front = mine.filter((e) => D.UNITS[e.unit]?.rng < 1.4).length, back = mine.length - front;
-    const score = (id) => {
-      const u = D.UNITS[id], melee = u.rng < 1.4; let s = u.cost * 0.6 + Math.random() * 2;
-      if (air && u.targets === 'all') s += 2;
-      if (melee && front <= back) s += 2.2;
-      if (!melee && back < front) s += 2;
-      if (u.role === 'Support') s += mine.length >= 2 && !mine.some((e) => e.unit === id) ? 1 : -4;
-      if (u.targets === 'tower') s += boss ? 0.5 : near.length ? -3 : mine.length >= 2 ? 1.5 : -1;
-      if (near.length >= 3 && u.splash) s += 2;
-      return s;
-    };
-    const id = can.map((x) => [score(x), x]).sort((a, b) => b[0] - a[0])[0][1], u = D.UNITS[id];
-    const want = near.length && u.rng < 1.4 ? Math.max(0, Math.min(3, Math.min(...near.map((e) => fwd(e.c))) - 1)) : u.rng < 1.4 ? 3 : u.role === 'Support' ? 1 : 2;
-    let best = null;
-    for (let d = 0; d < D.ZONE; d++) for (let r = 0; r < D.ROWS; r++) { const c = col(d); if (sim.at(c, r)) continue; const s = Math.abs(d - want) * 1.3 + Math.abs(r - danger) + Math.random() * 0.4; if (!best || s < best.s) best = { s, c, r }; }
-    if (!best || sim.deploy(seat, id, best.c, best.r)) break;
-    mine.push(sim.at(best.c, best.r));
-  }
-
-  // Crafting.
-  if (p.crafts > 0 && sim.round >= 2 && Math.random() < 0.55) {
-    const own = sim.structs(me).filter((s) => s.seat === seat), open = (k) => (D.STRUCTURES[k].fort || 1) <= (p.fort || 1), best = { cannon: open('steamgun') ? 'steamgun' : 'cannon', tower: open('turret') ? 'turret' : 'tower', wall: open('bulwark') ? 'bulwark' : 'wall' }, has = (k) => own.some((s) => s.kind === (best[k] || k));
-    const kind = !has('cannon') && !boss ? 'cannon' : air && !has('tower') ? 'tower' : near.length > 2 && !has('wall') ? 'wall' : !has('bridge') ? 'bridge' : open('aegis') && !has('aegis') ? 'aegis' : open('radar') && !has('radar') ? 'radar' : 'tower', plan = best[kind] || kind;
-    for (let i = 0; i < 12; i++) {
-      const spot = kind === 'bridge' ? [D.RIVER[0], pick([0, 2, 4])] : [col(kind === 'wall' ? 3 : pick([0, 1, 2])), kind === 'wall' ? danger : pick([0, 1, 2, 3, 4])];
-      if (!sim.canCraft(seat, plan, ...spot)) { sim.build(seat, plan, ...spot); p.crafts--; break; }
+  const base = sim.baseOf(me), baseRisk = base ? threat(base) : 0;
+  for (const e of own) {
+    const o = sim.options(e), u = D.UNITS[e.unit], go = (kind, x) => () => sim.command(seat, { id: e.id, kind, ...x }), risk = threat(e, e.c, e.r);
+    for (const ref of o.attack) { const t = sim.find(ref); if (t.kind !== 'bridge') add(strikeValue(sim, e, t, power.get(e)) + (risk >= e.hp ? 50 : 0), 'attack', go('attack', { targetId: ref })); }
+    // Step in front of someone worth more than the blow costs, or of a base about to fall.
+    for (const ref of o.defend) {
+      const t = sim.find(ref); if (t === e) continue;
+      const hit = t.base ? baseRisk : threat(t, t.c, t.r), lethal = t.base ? hit >= base.hp : hit >= t.hp; if (!lethal || hit / 1.25 >= e.hp + e.max * D.GUARD_SHIELD) continue;
+      add(t.base ? 5e4 : 20 + worth(t) * 0.55 - worth(e) * (hit / 1.25 / e.max) * 0.5, 'defend', go('defend', { targetId: ref }));
+    }
+    // Press forward along the shortest way; the closer to a target, the better.
+    if (o.go) {
+      const [c, r] = o.go, gain = fwd(c) - fwd(e.c), danger = threat(e, c, r), support = u.role === 'Support', lead = fwd(c) > Math.max(0, ...mine.filter((x) => x !== e).map((x) => fwd(x.c))), from = { ...e, c, r }, rng = sim.form(e).rng;
+      const in1 = (t) => t && sim.canHit(e, t) && sim.dist(from, t) <= rng + 1, gate = sim.baseOf(1 - me), siege = in1(gate), sets = siege ? Math.min(400, strikeValue(sim, e, gate, power.get(e)) * 0.6) : foes.some(in1) ? 60 : 0;
+      if (gain > 0 && !(e.rng > 1 && o.attack.length && !siege)) add(70 + gain * (foes.length < mine.length ? 65 : 45) + sets + (u.rng < 1.4 && !support ? 25 : 0) - (danger >= e.hp ? worth(e) * 0.4 : 0) - (support && lead ? 150 : 0), 'advance', go('advance', { c, r }));
     }
   }
 
-  // Individual orders.
-  const myBase = sim.bases[me], guns = sim.structs(1 - me).filter((s) => !D.STRUCTURES[s.kind].block && s.kind !== 'bridge'), hurt = myBase && myBase.hp / myBase.max < 0.4;
-  let raiders = 0;
-  for (const e of sim.units(me)) {
-    if (e.seat !== seat || e.boss) continue;
-    const u = D.UNITS[e.unit];
-    if (u.targets === 'tower') { sim.strategy(seat, e.id, 'siege'); continue; }
-    if (hurt && near.length && u.rng >= 4 && fwd(e.c) <= 3) { sim.strategy(seat, e.id, 'hold'); continue; }
-    if (guns.length && !near.length && raiders < 2 && (u.fly || e.mv >= 2)) { raiders++; sim.strategy(seat, e.id, 'siege'); continue; }
-    const healer = foes.find((f) => D.UNITS[f.unit]?.heal && D.cheb(f, e) <= e.mv + e.rng);
-    if (healer && !sim.strategy(seat, e.id, 'target', { id: healer.id })) continue;
-    sim.strategy(seat, e.id, 'advance');
+  // Deploy whoever the field needs most.
+  const can = p.deck.filter((id) => D.UNITS[id].cost <= p.cp && (!p.stock || sim.fielded(seat, id) < (p.stock[id] || 0)));
+  if (can.length && own.filter((e) => !e.guard && !D.UNITS[e.unit].token).length < D.UNIT_CAP) {
+    const air = foes.some((e) => e.fly && !e.boss), front = mine.filter((e) => D.UNITS[e.unit].rng < 1.4).length, back = mine.length - front, lane = (near.length ? near : foes).reduce((a, e) => { a[e.r] += e.hp; return a; }, [0, 0, 0, 0, 0]);
+    const row = near.length ? lane.indexOf(Math.max(...lane)) : D.CAUSEWAYS[Math.floor(sim.random() * 2)], need = Math.max(-40, 200 - own.length * 42) + (near.length > own.length ? 70 : 0) + (p.cp >= D.MAX_CP - 2 ? 60 : 0);
+    const risks = new Map(), spotRisk = (c, r) => { const k = c * D.ROWS + r; if (!risks.has(k)) risks.set(k, threat({ k: 'u', fly: false }, c, r)); return risks.get(k); };
+    for (const id of can) {
+      const u = D.UNITS[id], melee = u.rng < 1.4; let s = need + u.cost * 16;
+      if (air && u.targets === 'all') s += 45;
+      if (melee ? front <= back : back < front) s += 40;
+      if (u.role === 'Support') s += mine.length >= 2 && !mine.some((e) => e.unit === id) ? 15 : -90;
+      if (u.targets === 'tower') s += boss ? 20 : near.length ? -60 : mine.length >= 2 ? 30 : -20;
+      if (near.length >= 3 && u.splash) s += 40;
+      add(s, 'deploy', () => {
+        const want = near.length && melee ? Math.max(0, Math.min(3, Math.min(...near.map((e) => fwd(e.c))) - 1)) : melee ? 3 : u.role === 'Support' ? 1 : 2, hp = D.unitStats(id, p.levels[id] || 1).hp; let best = null;
+        for (let d = 0; d < D.ZONE; d++) for (let r = 0; r < D.ROWS; r++) { const c = col(d); if (sim.at(c, r)) continue; const k = Math.abs(d - want) * 1.3 + Math.abs(r - row) + (spotRisk(c, r) >= hp ? 6 : 0); if (!best || k < best.k) best = { k, c, r }; }
+        return best ? sim.deploy(seat, id, best.c, best.r) : 'no room';
+      });
+    }
   }
+
+  // Build one thing the field is missing.
+  if (p.crafts > 0 && sim.round >= 2 && sim.slotsUsed(seat) < p.slots) {
+    const works = sim.structs(me).filter((s) => s.seat === seat), open = (k) => (D.STRUCTURES[k].fort || 1) <= (p.fort || 1), pick = (a, b) => (open(a) ? a : b), has = (k) => works.some((s) => s.kind === k), gun = pick('steamgun', 'cannon'), tower = pick('turret', 'tower'), wall = pick('bulwark', 'wall'), air = foes.some((e) => e.fly && !e.boss);
+    const kind = !has(gun) && !boss ? gun : air && !has(tower) ? tower : near.length > 2 && !has(wall) ? wall : !has('bridge') && !sim.bridge(2) ? 'bridge' : open('aegis') && !has('aegis') ? 'aegis' : open('radar') && !has('radar') ? 'radar' : tower;
+    const spots = kind === 'bridge' ? [2, 0, 4].map((r) => [D.RIVER[0], r]) : (D.STRUCTURES[kind].block ? [3] : [2, 1, 0]).flatMap((d) => [2, 1, 3, 0, 4].map((r) => [col(d), r])), spot = spots.find(([c, r]) => !sim.canCraft(seat, kind, c, r));
+    if (spot) add((kind === 'bridge' ? 60 : 140) + near.length * 20 + (own.length >= 2 ? 40 : -60), 'craft', () => { sim.build(seat, kind, ...spot); p.crafts--; return null; });
+  }
+
+  moves.sort((a, b) => b.score - a.score);
+  for (const m of moves) { if (m.score <= 0) break; if (!m.run()) return m.what; } // anything refused is simply skipped
+  return 'pass';
+}
+
+/** Let AI play a whole battle, turn by turn. Used by the balance script and the tests. */
+export function playOut(sim) {
+  while (!sim.over) { const seat = sim.nextTurn(); if (seat === null) break; if (seat === BOSS) sim.bossTurn(); else plan(sim, seat); sim.takeEvents(); }
+  return sim;
 }

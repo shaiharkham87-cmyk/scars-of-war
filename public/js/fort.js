@@ -39,7 +39,7 @@ function unlocks(level, p) {
   return out;
 }
 const unlockList = (list) => `<ul class="funlock">${list.map(([pic, t, d]) => `<li><span class="fpic">${pic}</span><div><b>${esc(t)}</b><small>${esc(d)}</small></div></li>`).join('')}</ul>`;
-const townPic = (b, p, cls = '') => `<canvas class="pt live ${cls}" role="img" aria-label="${D.TIERS[b.tier].name}" data-town="${esc(JSON.stringify({ tier: b.tier, castle: p.castle, ruin: !!b.destroyed, flag: { id: p.flag.id, v: p.flag.v, c1: p.flag.c1, c2: p.flag.c2, p: p.flag.p, e: p.flag.e } }))}"></canvas>`;
+const townPic = (b, p, cls = '') => `<canvas class="pt live ${cls}" role="img" aria-label="${D.TIERS[b.tier].name}" data-town="${esc(JSON.stringify({ tier: b.tier, castle: p.castle, ruin: !!b.destroyed, scars: (b.max && D.scars(b, b.max)) || undefined, flag: { id: p.flag.id, v: p.flag.v, c1: p.flag.c1, c2: p.flag.c2, p: p.flag.p, e: p.flag.e } }))}"></canvas>`;
 
 function building(S, f) {
   const b = S.p.flag.base, k = b.build, left = Math.max(0, k.until - S.now()), gems = D.speedGems(left);

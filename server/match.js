@@ -73,7 +73,7 @@ const human = (p, team) => {
 };
 /** Land that is fought over helps to defend itself: outer works on top of the fort's HP, and its garrison on the field. */
 function fortify(b, d) { if (!b || !d) return; b.works = Math.round(b.max * d.hp); b.max += b.works; b.hp += b.works; b.troops = d.troops; b.post = d.name; b.land = { name: d.name, level: d.level, tiles: d.tiles.length, soldiers: d.soldiers, hp: b.works, guards: d.troops.length }; }
-const fieldBase = (e) => { const max = WO.maxHp(e), ruin = e.base.destroyed; return { tier: e.base.tier, lvl: e.base.lvl, max, hp: ruin ? Math.round(max * D.RUIN_HP) : WO.baseHp(e), ruin, castle: WO.pub(e).castle, flag: WO.flagRef(e), name: e.name }; };
+const fieldBase = (e) => { const max = WO.maxHp(e), ruin = e.base.destroyed; return { tier: e.base.tier, lvl: e.base.lvl, max, hp: ruin ? Math.round(max * D.RUIN_HP) : WO.baseHp(e), dmg: { ...e.base.dmg }, ruin, castle: WO.pub(e).castle, flag: WO.flagRef(e), name: e.name }; };
 
 /**
  * teams: [[pid...], [pid...]]. Empty seats are filled by AI up to `size` per team.
@@ -187,7 +187,7 @@ function settle(room) {
       map = true;
     } else if (payee[winner]) move(payee[winner], stake, stake.amount * 2);
   }
-  const damage = [0, 1].map((t) => { const b = sim.bases[t]; return b && emp[t] && !b.ruin ? WO.applyDamage(emp[t], Math.max(0, b.start - b.hp - (b.works || 0)), b.hp <= 0) : b?.ruin ? { destroyed: true, hp: 0, max: b.max, lost: 0 } : null; });
+  const damage = [0, 1].map((t) => { const b = sim.bases[t]; return b && emp[t] && !b.ruin ? WO.applyDamage(emp[t], Math.max(0, b.start - b.hp - (b.works || 0)), b.hp <= 0, b.struck) : b?.ruin ? { destroyed: true, hp: 0, max: b.max, lost: 0 } : null; });
   const ups = emp.map((e, t) => (e && !e.ai ? WO.creditBattle(e, { win: winner === t && room.kind !== 'boss' ? true : winner === t && !!room.boss, boss: room.boss }) : 0));
   if (room.kind === 'war') {
     const [a, d] = emp, text = winner === 0 ? `${a.name} broke ${d.name} in war` : winner === 1 ? `${d.name} held against ${a.name}` : `${a.name} and ${d.name} fought to a standstill`;
@@ -197,7 +197,7 @@ function settle(room) {
   const info = { winner, reason, land, damage, ups, map };
   room.seats.forEach((s, i) => { if (s.pid && !s.left) finishSeat(room, i, info); });
   for (const e of emp) if (e && !e.ai) WO.touch(e, false);
-  if (map || ups.some(Boolean)) WO.mapDirty();
+  if (map || ups.some(Boolean) || damage.some((d) => d?.lost)) WO.mapDirty(); // the world map shows every scar
   saveSoon();
 }
 function finishSeat(room, i, { winner, reason, land = [], damage = [], ups = [], surrendered = false }) {

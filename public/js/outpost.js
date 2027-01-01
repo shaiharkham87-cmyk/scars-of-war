@@ -84,7 +84,7 @@ export function paintOutpost(canvas, t, o, read = () => 0) {
     const g = canvas.getContext('2d'), k = Math.max(h / H, w / W), see = w / k, squeeze = Math.min(1, (see - 40) / 1180), X = (x) => MID + (x - MID) * squeeze, s = ms / 1000, top = (h - H * k) * 0.6;
     const sites = SITES.map(([x, y]) => Object.assign([X(x), y], { x: X })), store = [X(STORE[0]), STORE[1]], fort = [X(FORT[0]), FORT[1]], back = ground(t.biome, mats, sites, store, fort); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h); if (!back) return;
     g.translate(w / 2 - MID * k, top); g.scale(k, k); g.imageSmoothingQuality = 'high'; g.drawImage(back, 0, 0);
-    const fw = Math.min(size, see * 0.74), things = [[fort[1] - 26, () => { drawKeep(g, { tier, castle: o.castle, ruin: o.ruin, flag: o.flag }, fort[0], fort[1], fw, { t: s, flagW: fw * 0.11 }); if (!o.ruin) smoke(g, fort[0] + fw * 0.06, fort[1] - fw * 0.2, 20, s, { a: 0.2 }); }], [store[1], () => pile(g, store, mats, read())]];
+    const fw = Math.min(size, see * 0.74), things = [[fort[1] - 26, () => { drawKeep(g, { tier, castle: o.castle, ruin: o.ruin, scars: o.scars, flag: o.flag }, fort[0], fort[1], fw, { t: s, flagW: fw * 0.11 }); if (!o.ruin) smoke(g, fort[0] + fw * 0.06, fort[1] - fw * 0.2, 20, s, { a: 0.2 }); }], [store[1], () => pile(g, store, mats, read())]];
     sites.forEach((p, i) => { const m = mats[i % mats.length], out = p[0] < MID ? -1 : 1, z = i === 2 || i === 3 ? 0.84 : 1; things.push([p[1] - 8, () => { shade(g, p[0] + out * 40, p[1] + 6, 62 * z, 0.45); for (const [dx, dy, r] of [[34, -10, -0.2], [62, 2, 0.15], [46, -28, 0.05]]) good(g, m, p[0] + out * dx * z, p[1] + dy * z, 46 * z, r); }]); });
     const tall = Math.min(104, see * 0.15);
     team.forEach((id, i) => {

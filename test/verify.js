@@ -834,11 +834,54 @@ const moves = () => check('19. Animation: poses breathe, stride, strike on time,
   assert.deepEqual([A.styleOf('vowblade', null), A.styleOf('reedbow', 'arrow'), A.styleOf('emberacolyte', 'fire'), A.styleOf('ashdrake', 'fire'), A.styleOf('mirefang', null)], ['melee', 'ranged', 'cast', 'ranged', 'melee']);
 });
 
+const sections = async () => {
+  const total = (o) => Object.values(o).reduce((a, n) => a + n, 0), seeded = (n) => () => (n = (n * 16807) % 2147483647) / 2147483647;
+  await check('20. Fort sections: each hit breaks a random section still standing, and nothing is lost or counted twice', async () => {
+    const max = D.fortMax(11), roll = seeded(7), seen = new Set(); let base = { tier: 3, lvl: 1, dmg: {} }, lost = 0; assert.deepEqual(Object.keys(D.PARTS), D.PART_KEYS); assert.equal(D.scars(base, max), null);
+    while (D.standing(base, max).length) { const up = D.standing(base, max), n = 37, h = D.strikeBase(base, n, max, roll); assert.ok(up.includes(h.part), 'only a section that still stands is struck'); assert.ok(total(h.hit) === n || !D.standing(h, max).length); base = { ...base, dmg: h.dmg }; lost += total(h.hit); seen.add(h.part); assert.equal(total(base.dmg), lost); for (const k of D.PART_KEYS) assert.ok((base.dmg[k] || 0) <= D.partMax(k, max)); }
+    assert.equal(seen.size, D.PART_KEYS.length, 'every section gets hit'); assert.ok(D.baseHp(base, max) <= 1); assert.deepEqual(D.scars(base, max), [1, 1, 1]); assert.equal(D.strikeBase(base, 50, max, roll).part, null);
+    const firsts = new Set(Array.from({ length: 40 }, () => D.strikeBase({ dmg: {} }, 10, max).part)); assert.equal(firsts.size, D.PART_KEYS.length, 'and no section always goes first');
+    for (const k of D.PART_KEYS) { const hurt = { tier: 3, lvl: 1, dmg: { [k]: 100 } }, c = D.repairCost(hurt, max, k); assert.equal(c.hp, 100); assert.deepEqual(Object.keys(c.mats).sort(), Object.keys(D.PARTS[k].per100).sort(), `${k} has its own materials`); assert.ok(Object.values(c.mats).every((n) => n > 0) && c.gems > 0, `${k} can be paid in gems`); for (const o of D.PART_KEYS) if (o !== k) assert.equal(D.repairCost(hurt, max, o).hp, 0); }
+    assert.equal(new Set(D.PART_KEYS.map((k) => JSON.stringify(D.PARTS[k].per100))).size, D.PART_KEYS.length, 'no two lists are alike');
+  });
+  await check('20. Fort sections in battle: every blow names its section, outer works soak first, and a seed replays exactly', () => {
+    const fight = (seed, extra = {}) => { const sim = new Tactics({ players: [makeAI({ team: 0, level: 4 }), makeAI({ team: 1, level: 4 })], bases: [0, 1].map(() => ({ tier: 3, lvl: 1, max: 3600, hp: 3600, castle: null, ...extra })), weather: D.WEATHER[1], seed }); for (let i = 0; i < 30; i++) sim.hurt({ base: true, team: 1 }, 60); return { sim, b: sim.bases[1], ev: sim.takeEvents().filter((e) => e[0] === 'hb') }; };
+    const { sim, b, ev } = fight(5); assert.equal(ev.length, 30); assert.ok(ev.every((e) => D.PART_KEYS.includes(e[4]) && e[5].length === 3)); assert.equal(new Set(ev.map((e) => e[4])).size, 3); assert.equal(total(b.struck), b.start - b.hp); assert.deepEqual(b.struck, b.dmg); assert.deepEqual(sim.state().bases[1].scars, ev.at(-1)[5]); assert.deepEqual(sim.state().bases[0].scars, [0, 0, 0]);
+    const parts = (s) => fight(s).ev.map((e) => e[4]).join(); assert.equal(parts(5), parts(5)); assert.notEqual(parts(5), parts(6)); const old = { walls: 1440 }, worn = fight(5, { hp: 2160, dmg: old }); assert.ok(worn.ev.every((e) => e[4] !== 'walls'), 'a wall already down is never hit'); assert.deepEqual(old, { walls: 1440 }, 'the saved fort is only changed when the battle is settled');
+    const w = fight(5, { works: 600, max: 4200, hp: 4200 }); assert.equal(total(w.b.struck), w.b.start - w.b.hp - 600); sim.hurt({ base: true, team: 1 }, 1e6); const end = sim.takeEvents().find((e) => e[0] === 'hb'); assert.equal(end[3], 0); assert.deepEqual(end[5], [1, 1, 1]); assert.equal(sim.over.reason, 'base');
+  });
+  const S = await boot(PORT + 70, 'sections', { FAST_BATTLE: '1' }, { sam: { flag: 'Sam Walls', tier: 2, xp: 900, gold: 9000, earnedGems: 9000, mats: { wood: 4000, stone: 5000, iron: 3000, food: 3000 }, dmg: { walls: 200 } } });
+  await check('20. Fort sections are saved: battle damage stays where it landed, and each section is repaired with its own materials or gems', async () => {
+    const k = await S.as('sam'), before = k.profile.flag.base; assert.equal(before.hp, before.max - 200); const hits = [], wounds = () => D.PART_KEYS.filter((p) => k.profile.flag.base.dmg[p] > 0); let sum = 200;
+    for (let i = 0; i < 12 && (!hits.length || wounds().length < 2); i++) { // the blows are random, so keep fighting until a second section is hurt
+      k.mark(); const took = () => k.log.filter((m) => m.t === 'resolve').flatMap((m) => m.ev.filter((e) => e[0] === 'hb' && e[1] === 0)); await k.act('practice', { mode: '1v1', difficulty: 'hard' }); const end = await k.play({ passive: true, stopWhen: () => took().length > 0 });
+      for (const e of took()) { assert.ok(D.PART_KEYS.includes(e[4])); hits.push(e); sum += e[2]; } await k.until((p) => p.flag.base.hp === end.result.base.hp, 'damage saved');
+      if (k.profile.flag.base.destroyed) { await k.act('base_repair', { part: 'all', pay: 'gems' }); await k.until((p) => !p.flag.base.destroyed, 'rebuilt'); hits.length = sum = 0; } // it fell in a single round: start over with a whole fort
+    }
+    assert.ok(hits.length);
+    let b = k.profile.flag.base; assert.ok(!b.destroyed); assert.equal(total(b.dmg), sum); for (const e of hits) assert.ok(b.dmg[e[4]] > 0, e[4]); const scars = D.scars(b, b.max), m = await k.act('map', { lite: true }); assert.deepEqual(m.empires[k.profile.flag.id].scars, scars, 'the world map shows the same scars');
+    const db = () => JSON.parse(fs.readFileSync(path.join(S.dir, 'db.json'), 'utf8')); const hurt = D.PART_KEYS.filter((p) => b.dmg[p] > 0); assert.ok(hurt.length >= 2);
+    const [one, two] = hurt, cost = b.costs[one], had = { ...k.profile.mats }; await k.act('base_repair', { part: one, pay: 'mats' }); await k.until((p) => !p.flag.base.dmg[one], `${one} repaired`); for (const [x, n] of Object.entries(cost.mats)) assert.equal(k.profile.mats[x], had[x] - n, x); assert.ok(k.profile.flag.base.dmg[two] > 0, 'the other section still waits');
+    const gems = k.profile.gems; await k.act('base_repair', { part: two, pay: 'gems' }); await k.until((p) => !p.flag.base.dmg[two], `${two} repaired`); assert.ok(k.profile.gems < gems); b = { ...k.profile.flag.base.dmg }; const id = k.profile.flag.id; k.close(); await halt(S); const saved = db().empires[id].base.dmg; for (const p of D.PART_KEYS) assert.equal(saved[p] || 0, b[p] || 0, `${p} on disk`);
+  });
+};
+const sounds = () => check('21. Sound manifest: every cue is listed, and every file it names is there', () => {
+  const dir = path.join(ROOT, 'public/assets/audio'), m = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')), cues = ['menu_theme', 'battle_theme', 'boss_theme', 'victory', 'defeat', 'impact', 'impact_heavy', 'slash', 'tag_drop', 'whoosh', 'hit_melee', 'hit_ranged', 'cast', 'cannon', 'fort_hit', 'fort_collapse', 'deploy', 'walk', 'coin', 'horn'];
+  assert.deepEqual(Object.keys(m).sort(), [...cues].sort()); for (const [k, f] of Object.entries(m)) { assert.ok(f === null || (typeof f === 'string' && !f.includes('..')), k); if (f) assert.ok(fs.statSync(path.join(dir, f)).size > 1000, `${k}: ${f}`); } for (const k of ['menu_theme', 'impact', 'impact_heavy', 'slash', 'tag_drop', 'whoosh']) assert.equal(m[k], `${k}.mp3`);
+  const code = fs.readFileSync(path.join(ROOT, 'public/js/audio.js'), 'utf8'); assert.ok(code.includes('/assets/audio/manifest.json')); for (const k of cues) assert.ok(new RegExp(`\\b${k}\\b`).test(code), `audio.js knows ${k}`);
+});
+const facing = () => check('22. Facing: pieces look where they go and strike, and turn through a narrow profile', () => {
+  const e = A.face({ facingX: 1, facingY: 0 }, -60, 0); assert.deepEqual([e.facingX, e.facingY], [-1, 0]); A.face(e, 0, -50); assert.deepEqual([e.facingX, e.facingY], [-1, -1], 'straight up keeps the side'); A.face(e, 40, 40); assert.deepEqual([e.facingX, e.facingY], [1, 1]); A.face(e, 0, 0); assert.deepEqual([e.facingX, e.facingY], [1, 1]);
+  const t = A.turn({ facingX: 1, facingY: 0 }, 0.016); assert.equal(t.yaw, 1); A.face(t, -1, 0); const path_ = Array.from({ length: 60 }, () => A.turn(t, 0.016).yaw); assert.ok(path_.some((y) => Math.abs(y) < 0.35) && path_.at(-1) === -1 && path_.every((y, i) => !i || y <= path_[i - 1])); A.face(t, 1, 0); assert.equal(A.turn(t, 0.016, true).yaw, 1, 'at once for players who ask for less motion');
+  assert.ok(A.hitDelay({ k: 'u', boss: 1 }, null) > A.hitDelay({ k: 'u' }, null) && A.hitDelay({ k: 'u', boss: 1 }, 'fire') > A.hitDelay({ k: 'u' }, 'fire'), 'bosses wind up for longer'); const p = A.pose({ id: 1, k: 'u', born: -1e5 }, 100); assert.equal(A.pose({ id: 1, k: 'u', born: -1e5 }, 200, false, p), p, 'poses are reused');
+  const blow = { id: 1, k: 'u', born: -1e5, clip: { kind: 'melee', x: 1, y: 0, t0: 0 } }, low = A.pose(blow, 130), hit = A.pose(blow, A.MELEE_HIT + 20); assert.ok(low.sy < 0.95 && low.sx > 1.02 && hit.sy < 0.95, 'squash on the wind-up and on the blow'); assert.ok(A.COLLAPSE >= 1300 && A.COLLAPSE <= 1500);
+});
+
 let code = 0;
 console.log('Scars Of War verification');
 // Every group has its own server and data folder, so they run side by side. Name some groups to run only those: node test/verify.js world setup
 const only = process.argv.slice(2);
-for (const r of await Promise.allSettled([content, setup, rules, war, engine, chess, battle, seasons, terrain, world, filter, chat, shop, stripe, saves, migrate, timing, allies, dev, slots, perks, forts, roster, territories, landwar, bordering, warlevels, hunt, moves].filter((f) => !only.length || only.includes(f.name)).map((f) => f()))) if (r.status === 'rejected') { code = 1; console.error('\nFAILED', r.reason.stack || r.reason); }
+for (const r of await Promise.allSettled([content, setup, rules, war, engine, chess, battle, seasons, terrain, world, filter, chat, shop, stripe, saves, migrate, timing, allies, dev, slots, perks, forts, roster, territories, landwar, bordering, warlevels, hunt, moves, sections, sounds, facing].filter((f) => !only.length || only.includes(f.name)).map((f) => f()))) if (r.status === 'rejected') { code = 1; console.error('\nFAILED', r.reason.stack || r.reason); }
 const errs = procs.map((p) => p.log).join('').split('\n').filter((l) => /^\[(ws|room|http|db|queue|world)\]|Error/.test(l)); if (errs.length) { code = 1; console.error('\nServer errors:', errs.slice(0, 12).join('\n')); }
 for (const c of clients) c.ws?.terminate();
 await Promise.all(procs.map(halt)); fs.rmSync(TMP, { recursive: true, force: true });

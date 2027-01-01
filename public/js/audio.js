@@ -1,4 +1,5 @@
-// Sound. Battle music and short effects are synthesized with WebAudio; the opening and the menu theme are recordings in /assets/audio.
+// Sound. /assets/audio/manifest.json names a recording for each cue. Any cue without one (null, or a file that is missing or broken)
+// is synthesized with WebAudio instead, so a new recording only needs its file and its line in the manifest.
 const KEY = 'oathmarch.audio';
 const S = { muted: false, music: 0.5, sfx: 0.8, ...JSON.parse(localStorage.getItem(KEY) || '{}') };
 let ac, out, sfxBus, musBus, noiseBuf, theme = null, timer = null, step = 0, nextAt = 0;
@@ -15,7 +16,7 @@ function build() {
     ac = new AC(); out = ac.createGain(); sfxBus = ac.createGain(); musBus = ac.createGain();
     const comp = ac.createDynamicsCompressor(); comp.threshold.value = -6; comp.knee.value = 6; comp.ratio.value = 12; comp.attack.value = 0.002; comp.release.value = 0.12; sfxBus.connect(out); musBus.connect(out); out.connect(comp); comp.connect(ac.destination);
     noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-    apply(); if (theme) play();
+    apply(); if (theme) play(); manifest.then(warm);
   }
 }
 /** Call from a tap or key press. */
@@ -23,20 +24,28 @@ export function unlock() { build(); if (ac?.state === 'suspended') ac.resume(); 
 /** Set sound up ahead of time. Resolves true if this browser lets it play without a tap. */
 export async function prime() {
   build(); if (!ac) return false;
-  for (const n of SAMPLES) sample(n);
+  for (const n of OPENING) sample(n);
   if (ac.state !== 'running') await Promise.race([ac.resume().catch(() => {}), new Promise((r) => setTimeout(r, 350))]);
   return ac.state === 'running';
 }
 export const silent = () => S.muted || (!S.music && !S.sfx);
 
 /* ------------------------------------------------------------- recordings */
-const SAMPLES = ['impact', 'impact_heavy', 'tag_drop', 'slash', 'whoosh', 'menu_theme'], bufs = new Map();
-/** Load one recording. Resolves null if it cannot be fetched or decoded, and then the game simply goes without it. */
+const OPENING = ['impact', 'impact_heavy', 'tag_drop', 'slash', 'whoosh', 'menu_theme'], THEMES = { menu: ['menu_theme'], battle: ['battle_theme'], boss: ['boss_theme', 'battle_theme'] }, bufs = new Map();
+/** Cue name to file name, read once at startup. Without a manifest, the recordings the game shipped with still play. */
+const manifest = fetch('/assets/audio/manifest.json').then((r) => (r.ok ? r.json() : Promise.reject(new Error('missing')))).then((m) => (m && typeof m === 'object' ? m : {})).catch(() => Object.fromEntries(OPENING.map((n) => [n, `${n}.mp3`])));
+/** Load one recording. Resolves null if the manifest has none, or if it cannot be fetched or decoded, and then the synth plays that cue. */
 function sample(name) {
-  if (!bufs.has(name)) { const o = { buf: null }; bufs.set(name, o); o.p = fetch(`/assets/audio/${name}.mp3`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('missing')))).then((b) => new Promise((ok, no) => ac.decodeAudioData(b, ok, no))).then((b) => (o.buf = b), () => null); }
+  if (!bufs.has(name)) {
+    const o = { buf: null, done: false }; bufs.set(name, o);
+    o.p = manifest.then((m) => { const f = Object.hasOwn(m, name) && m[name]; return typeof f === 'string' && f ? fetch(`/assets/audio/${f.split('/').map(encodeURIComponent).join('/')}`) : Promise.reject(new Error('no recording')); })
+      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('missing')))).then((b) => new Promise((ok, no) => ac.decodeAudioData(b, ok, no))).then((b) => (o.buf = b), () => null).then((b) => { o.done = true; return b; });
+  }
   return bufs.get(name).p;
 }
-export const samplesReady = (ms) => Promise.race([Promise.all(SAMPLES.map(sample)), new Promise((r) => setTimeout(r, ms))]);
+/** Fetch the short effects ahead of time. Battle music is long, so it loads when it is first needed. */
+function warm(m) { const long = new Set(Object.values(THEMES).flat()); for (const n of Object.keys(m)) if (m[n] && !long.has(n)) sample(n); }
+export const samplesReady = (ms) => Promise.race([Promise.all(OPENING.map(sample)), new Promise((r) => setTimeout(r, ms))]);
 /** Play a recorded effect at the sound effects volume. */
 const activeImpacts = [];
 export function cue(name, vol = 1, rate = 1) {
@@ -50,9 +59,10 @@ export function cue(name, vol = 1, rate = 1) {
     }
   }
   const s = ac.createBufferSource(), g = ac.createGain(); s.buffer = b; s.playbackRate.value = rate; g.gain.value = vol * (isImp ? 1.15 : 1.5); s.connect(g).connect(sfxBus); s.start();
+  if (b.duration > 4) { stinger?.stop(); stinger = { stop: (t = 0.5) => { const now = ac.currentTime; g.gain.cancelScheduledValues(now); g.gain.setTargetAtTime(0.0001, now, t / 3); try { s.stop(now + t + 0.1); } catch { /* already over */ } } }; } // a fanfare makes way for the next piece of music
   if (isImp) { activeImpacts.push(g); s.onended = () => { const i = activeImpacts.indexOf(g); if (i >= 0) activeImpacts.splice(i, 1); }; }
 }
-let hushed = false;
+let hushed = false, stinger = null;
 /** Hold back the ordinary interface sounds while the opening plays. */
 export const hush = (on) => { hushed = on; };
 document.addEventListener('visibilitychange', () => { if (ac) document.hidden ? ac.suspend() : ac.resume(); });
@@ -77,6 +87,9 @@ const FX = {
   magic: () => { tone(620, 0.22, { type: 'sawtooth', to: 180, vol: 0.08 }); noise(0.24, { f: 900, to: 260, vol: 0.2 }); },
   storm: () => { noise(0.16, { f: 5200, to: 1200, q: 2, vol: 0.3 }); tone(1500, 0.1, { type: 'square', to: 200, vol: 0.06 }); },
   blast: () => { noise(0.35, { f: 500, to: 70, vol: 0.55, type: 'lowpass' }); tone(110, 0.3, { to: 38, vol: 0.4 }); },
+  fort_hit: () => { noise(0.28, { f: 620, to: 90, vol: 0.55, type: 'lowpass' }); tone(120, 0.24, { to: 44, vol: 0.45 }); for (let i = 0; i < 3; i++) noise(0.06, { f: 900 + Math.random() * 1400, q: 3, vol: 0.16, at: 0.06 + Math.random() * 0.2 }); },
+  fort_collapse: () => { noise(1.9, { f: 520, to: 38, vol: 1, type: 'lowpass' }); tone(88, 1.5, { to: 24, vol: 0.8 }); tone(61, 1.2, { type: 'sawtooth', to: 26, vol: 0.25, at: 0.25 }); for (let i = 0; i < 14; i++) noise(0.14, { f: 260 + Math.random() * 1100, q: 2, vol: 0.38, at: 0.1 + Math.random() * 1.2 }); noise(0.5, { f: 200, to: 50, vol: 0.9, type: 'lowpass', at: 0.95 }); },
+  walk: () => { noise(0.05, { f: 240 + Math.random() * 120, q: 1.5, vol: 0.13 }); },
   heal: () => arp([660, 880, 1100], 0.06, 0.28, { vol: 0.07 }),
   death: () => { tone(240, 0.16, { type: 'triangle', to: 80, vol: 0.14 }); noise(0.1, { f: 700, vol: 0.12 }); },
   tower: () => { noise(1.3, { f: 420, to: 45, vol: 0.95, type: 'lowpass' }); tone(95, 1, { to: 28, vol: 0.7 }); for (let i = 0; i < 6; i++) noise(0.12, { f: 300 + Math.random() * 700, vol: 0.35, at: 0.15 + Math.random() * 0.7 }); },
@@ -97,11 +110,13 @@ const FX = {
   defeat: () => { for (const [f, at] of [[311, 0], [294, 0.4], [262, 0.8], [196, 1.2]]) { tone(f, at > 1 ? 1.5 : 0.5, { type: 'sawtooth', vol: 0.09, at, a: 0.05 }); tone(f / 2, at > 1 ? 1.5 : 0.5, { type: 'triangle', vol: 0.2, at }); } },
 };
 // Busy battles would stack dozens of identical hits, so each sound has a minimum gap.
-const GAP = { melee: 0.07, arrow: 0.07, magic: 0.1, blast: 0.1, heal: 0.5, death: 0.08, deploy: 0.05, storm: 0.1 };
+const GAP = { melee: 0.07, arrow: 0.07, magic: 0.1, blast: 0.1, heal: 0.5, death: 0.08, deploy: 0.05, storm: 0.1, walk: 0.13, fort_hit: 0.1 };
+// The manifest's name for an effect, where it differs from the name the game uses.
+const CUE = { melee: 'hit_melee', arrow: 'hit_ranged', magic: 'cast', storm: 'cast', blast: 'cannon' };
 export function sfx(name) {
   if (!ac || S.muted || hushed || ac.state !== 'running') return;
   if (ac.currentTime - (last[name] ?? -9) < (GAP[name] || 0)) return;
-  last[name] = ac.currentTime; FX[name]?.();
+  last[name] = ac.currentTime; const c = CUE[name] || name; if (bufs.get(c)?.buf) cue(c, 0.9); else FX[name]?.();
 }
 
 /* ------------------------------------------------------------------ music */
@@ -128,24 +143,25 @@ function note(song, i, at) {
   }
 }
 function play() {
-  clearInterval(timer);
-  if (theme === 'menu') { const b = bufs.get('menu_theme'); if (!b || (!b.buf && !b.failed)) { sample('menu_theme').then((ok) => { if (!ok) bufs.get('menu_theme').failed = true; if (theme === 'menu' && !deck) play(); }); return; } if (b.buf) return startTheme(); }
-  step = 0; nextAt = ac.currentTime + 0.1; const song = SONGS[theme], dt = 30 / song.bpm;
+  clearInterval(timer); const now = theme;
+  for (const n of THEMES[now]) { const b = bufs.get(n); if (!b?.done) return void sample(n).then(() => { if (theme === now && !deck) play(); }); if (b.buf) return startTheme(b.buf); }
+  step = 0; nextAt = ac.currentTime + 0.1; const song = SONGS[now] || SONGS.battle, dt = 30 / song.bpm;
   timer = setInterval(() => { if (ac.state !== 'running') return; if (nextAt < ac.currentTime) nextAt = ac.currentTime + 0.05; while (nextAt < ac.currentTime + 0.25) { if (!S.muted && S.music > 0) note(song, step, nextAt - ac.currentTime); step++; nextAt += dt; } }, 60);
 }
-/* The theme is exactly 16 bars at 100 bpm. Each pass begins just before the last one ends and the two cross-fade. The overlap equals the
-   short silence every mp3 starts with, so the beat never slips. */
-const LOOP = 38.4, JOIN = 0.028, LEVEL = 1.9; let deck = null;
+/* The first theme is exactly 16 bars at 100 bpm. Each pass begins just before the last one ends and the two cross-fade. The overlap equals the
+   short silence every mp3 starts with, so the beat never slips. Any other recording loops over its whole length with a longer cross-fade. */
+const BARS = 38.4, LEVEL = 1.9; let deck = null;
+const loopOf = (b) => (Math.abs(b.duration - BARS) < 0.1 ? [BARS, 0.028] : [b.duration, Math.min(1.2, b.duration / 4)]);
 function pass(at, fade) {
-  const s = ac.createBufferSource(), g = ac.createGain(), d = deck; s.buffer = bufs.get('menu_theme').buf; s.connect(g).connect(d.out);
-  g.gain.setValueAtTime(0.0001, at); g.gain.linearRampToValueAtTime(1, at + fade); g.gain.setValueAtTime(1, at + LOOP - JOIN); g.gain.linearRampToValueAtTime(0.0001, at + LOOP); s.start(at); s.stop(at + LOOP + 0.05); d.srcs = [...d.srcs.slice(-1), s]; d.next = at + LOOP - JOIN;
+  const s = ac.createBufferSource(), g = ac.createGain(), d = deck, [loop, join] = loopOf(d.buf); s.buffer = d.buf; s.connect(g).connect(d.out);
+  g.gain.setValueAtTime(0.0001, at); g.gain.linearRampToValueAtTime(1, at + fade); g.gain.setValueAtTime(1, at + loop - join); g.gain.linearRampToValueAtTime(0.0001, at + loop); s.start(at); s.stop(at + loop + 0.05); d.srcs = [...d.srcs.slice(-1), s]; d.next = at + loop - join;
 }
 function stopTheme(fade = 0.9) { const d = deck; if (!d) return; deck = null; const t = ac.currentTime; d.out.gain.cancelScheduledValues(t); d.out.gain.setValueAtTime(d.out.gain.value, t); d.out.gain.linearRampToValueAtTime(0.0001, t + fade); for (const s of d.srcs) try { s.stop(t + fade + 0.05); } catch { /* already over */ } }
-function startTheme() {
-  stopTheme(); const t = ac.currentTime; deck = { out: ac.createGain(), srcs: [], next: 0 }; deck.out.gain.setValueAtTime(0.0001, t); deck.out.gain.linearRampToValueAtTime(LEVEL, t + 1.1); deck.out.connect(musBus); pass(t + 0.05, 0.02);
-  timer = setInterval(() => { if (deck && ac.state === 'running' && ac.currentTime > deck.next - 1) pass(Math.max(ac.currentTime, deck.next), JOIN); }, 300);
+function startTheme(buf) {
+  stopTheme(); const t = ac.currentTime; deck = { buf, out: ac.createGain(), srcs: [], next: 0 }; deck.out.gain.setValueAtTime(0.0001, t); deck.out.gain.linearRampToValueAtTime(LEVEL, t + 1.1); deck.out.connect(musBus); pass(t + 0.05, 0.02);
+  timer = setInterval(() => { if (deck && ac.state === 'running' && ac.currentTime > deck.next - 1) pass(Math.max(ac.currentTime, deck.next), loopOf(deck.buf)[1]); }, 300);
 }
-/** 'menu', 'battle', or null. The old piece fades out as the new one comes in. */
-export function music(name) { if (theme === name) return; theme = name; if (!ac) return; clearInterval(timer); stopTheme(); if (name) play(); }
+/** 'menu', 'battle', 'boss', or null. The old piece fades out as the new one comes in. */
+export function music(name) { if (theme === name) return; theme = name; if (!ac) return; clearInterval(timer); stopTheme(); if (name) { stinger?.stop(); stinger = null; play(); } }
 /** For tests: what is playing right now. */
 export const nowPlaying = () => ({ theme, recorded: !!deck, state: ac?.state || 'none' });

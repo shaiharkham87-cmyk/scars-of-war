@@ -1,7 +1,8 @@
 // The tactical battlefield: layout, painted ground, weather, and unit/effect drawing. No rules live here.
 import * as D from '../shared/data.js';
-import { drawUnit, look, img } from './art.js';
-import { drawKeep, waveFlag, puff, KEEP } from './bases.js';
+import { drawUnit, look, img, relief } from './art.js';
+import { drawKeep, waveFlag, puff, woundAt, Collapse, KEEP } from './bases.js';
+import { COLLAPSE } from './anim.js';
 import { Sky } from './weather.js';
 
 const TAU = Math.PI * 2, ARENA = '/assets/maps/battle_arena.webp', TOWN2 = '/assets/bases/tier2.webp';
@@ -97,10 +98,19 @@ export class Board {
     g.beginPath(); g.roundRect(a, b, w, h, 7); g.fillStyle = G; g.fill(); g.strokeStyle = color; g.globalAlpha = faint ? 0.4 : 0.55; g.lineWidth = 1.2; g.stroke(); if (faint) { g.globalAlpha = 1; return; }
     const L = Math.min(w, h) * 0.24; g.globalAlpha = 0.75 + Math.sin(t * 4) * 0.25; g.lineWidth = 2.8; g.lineJoin = 'round'; g.beginPath(); for (const [px, py, sx, sy] of [[a, b, 1, 1], [a + w, b, -1, 1], [a, b + h, 1, -1], [a + w, b + h, -1, -1]]) { g.moveTo(px + sx * L, py); g.lineTo(px + sx * 3, py); g.quadraticCurveTo(px, py, px, py + sy * 3); g.lineTo(px, py + sy * L); } g.stroke(); g.globalAlpha = 1;
   }
-  drawBase(team, b, info, shake = 0, t = 0) {
-    if (!b || !info) return; const g = this.g, ally = team === this.team, color = ally ? TEAM.ally : TEAM.foe, [bx, y] = this.basePos(team), s = this.baseSize(), box = KEEP[b.tier].box, x = bx + (shake ? Math.sin(shake * 60) * 5 * shake : 0), w = Math.min(s * (this.tall ? (ally ? 0.84 : 0.64) : 0.9) * (box[2] / box[3]), this.tall ? this.w * 0.42 : this.cw * 2.3), f = Math.max(0, b.hp / b.max), wide = this.tall;
+  /** How a fort is drawn: whose colours, and whether it lies in ruins. */
+  keepOf(b, info) { const ruin = b.ruin || info.den; return { tier: b.tier, castle: info.castle, flag: info.flag, ruin, scars: ruin ? (b.scars || []).map((f) => 0.4 + f * 0.6) : b.scars }; }
+  /** Where a section of a fort stands on screen. */
+  partPos(team, part, i = 0) { const q = this.stand?.[team], k = D.PART_KEYS.indexOf(part); if (!q?.tier || k < 0) { const [x, y] = this.basePos(team); return [x, y - this.baseSize() * 0.3]; } const [u, v] = woundAt(q.tier, k, i); return [q.x + (q.flip ? -1 : 1) * (u - 0.5) * q.w, q.y - q.h + v * q.h]; }
+  /** Bring a fort down. It falls for COLLAPSE ms from `now` and stays down. */
+  collapse(team, b, info, now, calm) { (this.falls ||= [])[team] ||= new Collapse(this.keepOf(b, info), now, COLLAPSE, { flip: team !== this.team && !this.tall, calm }); }
+  /** hit: { t0, x, y, hard } while the fort still shudders from a blow that came along (x, y). */
+  drawBase(team, b, info, hit = null, now = 0) {
+    if (!b || !info) return; const t = now / 1000, k = hit ? 1 - (now - hit.t0) / 520 : 0, shake = k > 0 && k <= 1 ? k * k * hit.hard : 0, g = this.g, ally = team === this.team, color = ally ? TEAM.ally : TEAM.foe, [bx, y] = this.basePos(team), s = this.baseSize(), box = KEEP[b.tier].box, x = bx, w = Math.min(s * (this.tall ? (ally ? 0.84 : 0.64) : 0.9) * (box[2] / box[3]), this.tall ? this.w * 0.42 : this.cw * 2.3), f = Math.max(0, b.hp / b.max), wide = this.tall;
     g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.3; g.translate(x, y - s * 0.12); g.scale(1, 0.42); g.drawImage(puff(ally ? '70,140,255' : '255,70,90'), -w * 0.66, -w * 0.66, w * 1.32, w * 1.32); g.restore();
-    const h = drawKeep(g, { tier: b.tier, castle: info.castle, flag: info.flag, ruin: b.ruin || info.den || b.hp <= 0 }, x, y, w, { t, hp: f, flip: !ally && !wide, flagW: Math.max(this.tall ? 22 : 26, w * 0.2) });
+    const flip = !ally && !wide, st = ((this.stand ||= [{}, {}])[team]), fall = this.falls?.[team]; st.x = x; st.y = y; st.w = w; st.h = (w * box[3]) / box[2]; st.flip = flip; st.tier = b.tier;
+    g.save(); g.translate(x, y); if (shake) { g.translate((hit.x * 7 + Math.sin(now * 0.085) * 4) * shake, 0); g.rotate((hit.x * 0.018 + Math.sin(now * 0.06) * 0.012) * shake); g.scale(1 + 0.035 * shake, 1 - 0.05 * shake); } // knocked back, squashed, and ringing
+    if (fall) fall.draw(g, 0, 0, w, now); else drawKeep(g, this.keepOf(b, info), 0, 0, w, { t, flip, depth: true, flagW: Math.max(this.tall ? 22 : 26, w * 0.2) }); g.restore();
     const W = Math.max(84, w * 0.72), H = Math.max(13, this.ch * 0.17), L = x - W / 2, Y = y + 2; g.beginPath(); g.roundRect(L - 3, Y - 3, W + 6, H + 6, 6); g.fillStyle = '#0b0d15'; g.fill(); const R = g.createLinearGradient(0, Y - 3, 0, Y + H + 3); R.addColorStop(0, '#ffe3a0'); R.addColorStop(1, '#8a5a1a'); g.strokeStyle = R; g.lineWidth = 1.6; g.stroke();
     g.save(); g.beginPath(); g.roundRect(L, Y, W, H, 4); g.clip(); g.fillStyle = color; g.fillRect(L, Y, W * f, H); g.fillStyle = 'rgba(255,255,255,.3)'; g.fillRect(L, Y, W * f, H * 0.42); g.restore(); g.font = `700 ${Math.round(H * 0.95)}px Grenze,Georgia,serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 3; g.lineJoin = 'round'; g.strokeStyle = 'rgba(0,0,0,.75)'; const n = Math.round(Math.max(0, b.hp)).toLocaleString('en-US'); g.strokeText(n, x, Y + H / 2 + 1); g.fillStyle = '#fff'; g.fillText(n, x, Y + H / 2 + 1);
   }
@@ -114,21 +124,22 @@ export class Board {
 
   /** One unit or structure. `e` carries its display position x, y and `po`, its pose from anim.js, in units of a figure's size. */
   drawEnt(e, t, { selected, flag }) {
-    const g = this.g, ally = e.t === this.team, color = ally ? TEAM.ally : TEAM.foe, s = this.size, isU = e.k === 'u', L = isU ? look(e.u) : null, h = isU ? s * L.scale : s * 0.9, P = e.po, side = ally ? 1 : -1;
-    const lift = P.lift * s, y = e.y + this.ch * 0.33, x = e.x + P.x * s, by = y + P.y * s - lift, far = 1 - Math.min(0.4, P.lift * 0.9); // the shadow stays on the ground and fades as the body rises
-    g.save(); g.globalAlpha = P.alpha * far; g.translate(x, y + Math.max(0, P.y) * s * 0.4); g.scale(1, 0.36); const R = h * (isU ? 0.42 : 0.52) * (0.55 + far * 0.45); g.drawImage(puff('8,8,14'), -R, -R, R * 2, R * 2); g.globalAlpha *= isU ? 0.75 : 0.5; g.globalCompositeOperation = 'lighter'; g.drawImage(puff(ally ? '50,120,255' : '255,45,70'), -R, -R, R * 2, R * 2); g.restore();
+    const g = this.g, ally = e.t === this.team, color = ally ? TEAM.ally : TEAM.foe, s = this.size, isU = e.k === 'u', L = isU ? look(e.u) : null, h = isU ? s * L.scale : s * 0.9, P = e.po, yaw = e.yaw ?? (ally ? 1 : -1), side = yaw < 0 ? -1 : 1, slim = Math.max(0.14, Math.abs(yaw)); // a piece that turns around narrows, swings past us, and widens the other way
+    const lift = P.lift * s + (isU ? (1 - slim) * s * 0.07 : 0), y = e.y + this.ch * 0.33, x = e.x + P.x * s, by = y + P.y * s - lift, far = 1 - Math.min(0.4, P.lift * 0.9); // the shadow stays on the ground and fades as the body rises
+    g.save(); g.globalAlpha = P.alpha * far * 0.85; g.translate(x + lift * 0.3, y + Math.max(0, P.y) * s * 0.4); g.scale(1, 0.36); const R = h * (isU ? 0.42 : 0.52) * (0.55 + far * 0.45); g.drawImage(puff('8,8,14'), -R * 0.92, -R, R * 2.1, R * 2); // the sun is at the upper left, so a leaping figure's shadow slides to the right
+    if (lift < s * 0.2) { const q = R * 0.62 * (1 - lift / (s * 0.3)); g.globalAlpha = P.alpha * (1 - lift / (s * 0.2)) * 0.8; g.drawImage(puff('4,4,8'), -q, -q, q * 2, q * 2); } g.globalAlpha = P.alpha * far; g.globalAlpha *= isU ? 0.75 : 0.5; g.globalCompositeOperation = 'lighter'; g.drawImage(puff(ally ? '50,120,255' : '255,45,70'), -R, -R, R * 2, R * 2); g.restore();
     g.globalAlpha = P.alpha;
     if (isU && !e.dying) { g.strokeStyle = color; g.lineWidth = selected ? 3.4 : 2; g.beginPath(); g.ellipse(e.x, y, h * 0.31, h * 0.115, 0, 0, TAU); g.stroke(); if (selected) { g.strokeStyle = '#fff6c9'; g.lineWidth = 2; g.beginPath(); g.ellipse(e.x, y, h * 0.38 + Math.sin(t * 6) * 2, h * 0.155, 0, 0, TAU); g.stroke(); } }
     if (isU) {
       if (P.glow > 0.01) { g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = P.glow * 0.62 * P.alpha; const q = h * (0.62 + Math.sin(t * 14) * 0.03); g.drawImage(puff(e.tone || '150,200,255'), x - q, by - h * 0.45 - q, q * 2, q * 2); g.restore(); }
-      drawUnit(g, e.u, x, by + s * 0.02, h, { skin: e.sk, flip: !ally, flash: P.flash, hurt: P.hurt, alpha: P.alpha, rot: P.rot * side, sx: P.sx, sy: P.sy, bend: P.bend, t });
+      drawUnit(g, e.u, x, by + s * 0.02, h, { lit: true, pitch: e.pitch || 0, skin: e.sk, flip: side < 0, flash: P.flash, hurt: P.hurt, alpha: P.alpha, rot: P.rot * side, sx: P.sx * slim, sy: P.sy, bend: P.bend, t });
       if (e.sl) { g.globalAlpha = 0.5; g.strokeStyle = '#a7e4ff'; g.lineWidth = 2.500; g.setLineDash([4, 4]); g.beginPath(); g.ellipse(e.x, y, h * 0.38, h * 0.15, t, 0, TAU); g.stroke(); g.setLineDash([]); g.globalAlpha = 1; }
       if (e.sh && !e.dying) this.dome(x, by - h * 0.42, h * 0.4, h * 0.5, t + e.id, 0.8);
     } else {
       const i = img(`/assets/structs/${e.u}.png`), w = s * ({ tower: 1.28, turret: 1.24, radar: 1.24, aegis: 1.34 }[e.u] || 1.12), kick = e.kick ? Math.max(0, 1 - (t * 1000 - e.kick) / 260) : 0; // a gun jumps back when it fires
-      if (i.ok) { g.save(); g.translate(x - (e.kickX || 0) * kick * s * 0.1, y + s * 0.1 + P.y * s - (e.kickY || 0) * kick * s * 0.06); g.rotate(P.rot * side - kick * 0.05 * side); g.scale(side * P.sx * (1 + kick * 0.05), P.sy * (1 - kick * 0.05)); g.drawImage(i, -w / 2, -w * 0.94, w, w); const lit = Math.max(P.flash, P.hurt * 0.5); if (lit) { g.globalCompositeOperation = 'lighter'; g.globalAlpha = lit * 0.7 * P.alpha; g.drawImage(i, -w / 2, -w * 0.94, w, w); } g.restore(); }
+      if (i.ok) { g.save(); g.translate(x - (e.kickX || 0) * kick * s * 0.1, y + s * 0.1 + P.y * s - (e.kickY || 0) * kick * s * 0.06); g.rotate(P.rot * side - kick * 0.07 * side); g.scale(side * slim * P.sx * (1 + kick * 0.1), P.sy * (1 - kick * 0.13)); g.drawImage(relief(i, e.u, side < 0, 0, 0.022), -w / 2, -w * 0.94, w, w); const lit = Math.max(P.flash, P.hurt * 0.5); if (lit) { g.globalCompositeOperation = 'lighter'; g.globalAlpha = lit * 0.7 * P.alpha; g.drawImage(i, -w / 2, -w * 0.94, w, w); } g.restore(); }
       if (e.u === 'aegis' && !e.dying) { const k = e.pulse ? Math.max(0, 1 - (t * 1000 - e.pulse) / 900) : 0; this.dome(x, y - w * 0.3, w * (0.78 + (1 - k) * k * 0.5), w * (0.68 + (1 - k) * k * 0.4), t, 0.55 + k * 0.9); }
-      if (!e.dying) waveFlag(g, flag, e.x - w * 0.36 * side, y - s * 0.02, s * 0.22, t + e.id, { pole: 1.9, n: 6 });
+      if (!e.dying) waveFlag(g, flag, e.x - w * 0.36 * (ally ? 1 : -1), y - s * 0.02, s * 0.22, t + e.id, { pole: 1.9, n: 6 });
     }
     g.globalAlpha = 1;
   }

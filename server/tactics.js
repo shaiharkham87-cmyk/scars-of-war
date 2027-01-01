@@ -1,4 +1,5 @@
 // The turn-based battle engine. Deterministic: no dice, so every exchange can be planned like chess.
+// The one thing left to chance is which section of a fort a blow breaks. That never changes how much health the fort loses.
 // Battles run like chess: nextTurn() hands the turn to one seat, which takes a single action (deploy, build, or
 // command one unit to attack, defend, or advance) or passes. A round is one turn for every seat and the boss.
 // Everything that happens is written to an event list the client animates. Positions are [column, row] on a 10x5 board.
@@ -17,14 +18,16 @@ export class Tactics {
   /**
    * players: [{ pid, name, team, deck, levels, forge, spire, walls, slots, fort, skins, perks }]
    *   perks: { unitId: tier } from D.perkTier, worked out by the server. Missing or -1 means locked.
-   * bases:   [{ tier, lvl, max, hp, castle }, same | null for boss fights]
+   * bases:   [{ tier, lvl, max, hp, castle, dmg }, same | null for boss fights]   dmg: damage each section already carries
    */
   constructor({ players, bases, boss = null, weather, mode = '1v1', bossHpMul = 1, rounds, seed = (Math.random() * 2 ** 32) >>> 0 }) {
     this.seed = seed; // the rules use no dice; AI commanders draw on this, so a battle with the same seed and orders replays exactly
     Object.assign(this, { players, bases, weather, mode, bossId: boss, round: 0, turn: null, queue: [], seq: 1, over: null, ev: [], marks: [], fuses: [], ents: new Map() });
     this.maxRounds = rounds || (boss ? D.BOSS_ROUNDS : D.MAX_ROUNDS);
     for (const p of players) Object.assign(p, { cp: 0, stats: { deploys: 0, kills: 0, damage: 0, healed: 0, crafts: 0, structures: 0, baseDamage: 0 } });
-    for (const b of bases) if (b) { b.start = b.hp; b.def = b.den ? D.fortOf(b).def.map((g) => ({ ...g, proj: 'stone' })) : D.fortOf(b).def; } // a den has no guns, only boulders
+    this.masonry = this.seed ^ 0x5bd1e995; // a stream of its own, so the AI's choices do not depend on where a wall cracked
+    // Sections: `own` is the fort's health without outer works, which soak up damage first. Ruins defend a palisade that has no scars of its own.
+    for (const b of bases) if (b) { b.own = b.ruin ? b.hp : b.max - (b.works || 0); b.shell = b.works || 0; b.dmg = b.ruin ? {} : { ...b.dmg }; b.struck = {}; b.start = b.hp; b.def = b.den ? D.fortOf(b).def.map((g) => ({ ...g, proj: 'stone' })) : D.fortOf(b).def; } // a den has no guns, only boulders
     if (boss) {
       const b = D.bossById(boss), fx = D.weatherFx(weather, {}, true);
       this.bossDef = b; this.phase = 1;
@@ -33,7 +36,7 @@ export class Tactics {
       this.timers = new Map(); this.beat = 0; this.cast = false;
     }
   }
-  random() { let t = (this.seed = (this.seed + 0x6d2b79f5) | 0); t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32; }
+  random(from = 'seed') { let t = (this[from] = (this[from] + 0x6d2b79f5) | 0); t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32; }
   add(e) { e.id = this.seq++; e.max ??= e.hp; this.ents.set(e.id, e); return e; }
 
   /* ------------------------------------------------------------- queries */
@@ -508,7 +511,7 @@ export class Tactics {
     const src = by ? this.players[by.seat]?.stats : null;
     if (t.base) {
       const b = this.bases[t.team], d = Math.min(b.hp, Math.max(1, Math.round(n / (this.weather?.baseDef || 1))));
-      b.hp -= d; this.ev.push(['hb', t.team, d, b.hp]);
+      b.hp -= d; const part = this.breach(b, d); this.ev.push(['hb', t.team, d, b.hp, part, this.scars(b)]);
       if (src) { src.damage += d; src.baseDamage += d; }
       if (b.hp <= 0) this.finish(1 - t.team, 'base');
       return d;
@@ -532,6 +535,14 @@ export class Tactics {
     } else if (t.boss) this.checkPhase(); else if (t.k === 'u') this.wounded(t, d);
     return d;
   }
+  /** Decide which section of a fort a blow lands on, and keep count. Outer works take the damage first, but the blow still shows somewhere. */
+  breach(b, d) {
+    const soak = Math.min(b.shell, d), roll = () => this.random('masonry'); b.shell -= soak;
+    if (d === soak) { const up = D.standing(b, b.own); return up[Math.floor(roll() * up.length)] || D.PART_KEYS[0]; }
+    const s = D.strikeBase(b, d - soak, b.own, roll); b.dmg = s.dmg; for (const [k, n] of Object.entries(s.hit)) b.struck[k] = (b.struck[k] || 0) + n;
+    return s.part || D.PART_KEYS[0];
+  }
+  scars(b) { return b.hp <= 0 ? D.PART_KEYS.map(() => 1) : D.scars(b, b.own) || D.PART_KEYS.map(() => 0); }
   /** Perks that answer a wound. */
   wounded(t, d) {
     if (perk(t, 'bellward')) t.toll = (t.toll || 0) + d;
@@ -722,7 +733,7 @@ export class Tactics {
   state() {
     return {
       round: this.round, max: this.maxRounds, turn: this.turn, ents: [...this.ents.values()].filter((e) => e.hp > 0).map(pack), marks: this.marks.map((m) => [m.c, m.r, m.lane ? 1 : 0]),
-      bases: this.bases.map((b) => b && { hp: b.hp, max: b.max, tier: b.tier, ruin: !!b.ruin }), phase: this.phase || 0,
+      bases: this.bases.map((b) => b && { hp: b.hp, max: b.max, tier: b.tier, ruin: !!b.ruin, scars: this.scars(b) }), phase: this.phase || 0,
     };
   }
   /** What only this seat may see. On its own turn that includes every legal action of its units. */

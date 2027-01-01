@@ -45,7 +45,7 @@ function screen() {
     wm.sel = S.tile; if (S.map) wm.set(S.map, S.p.flag.id, allyIds(), S.p.flag.bordering || []); arrive(); showTile(); if (location.search.includes('debug')) window.__map = wm;
   }
   if (S.tab === 'spin') drawWheel($('#wheel'));
-  if (S.tab === 'territories' && $('#outpost')) { const t = L.find(S, S.land), b = S.p.flag.base; paintOutpost($('#outpost'), t, { flag: S.p.flag, castle: S.p.castle, skins: S.p.equip, tier: t.home ? b.tier : 0, ruin: t.home && b.destroyed }, () => L.fullness(S, L.find(S, t.k) || t)); }
+  if (S.tab === 'territories' && $('#outpost')) { const t = L.find(S, S.land), b = S.p.flag.base; paintOutpost($('#outpost'), t, { flag: S.p.flag, castle: S.p.castle, skins: S.p.equip, tier: t.home ? b.tier : 0, ruin: t.home && b.destroyed, scars: t.home && D.scars(b, b.max) }, () => L.fullness(S, L.find(S, t.k) || t)); }
 }
 const allyIds = () => (S.p.allies || []).map((a) => a.id);
 /** Finish a Visit once the map is ready: centre on the capital and open its card. */
@@ -151,6 +151,7 @@ function stakeLine(s) { if (!s || s.type === 'friendly') return ''; const what =
 on('match_end', (m) => {
   const r = m.result, me = m.stats[m.seat], boss = m.boss && D.bossById(m.boss);
   const why = { base: m.win ? 'The enemy base is rubble.' : 'Your base has fallen.', boss: `${boss?.name} is defeated.`, time: 'The boss outlasted your army.', surrender: m.win ? 'The enemy surrendered.' : 'You left the field.', damage: m.win ? 'You did more damage to their base.' : 'They did more damage to your base.', field: m.win ? 'Your army won the field.' : 'Their army won the field.', draw: 'Neither side would break.' }[m.reason] || '';
+  const last = view?.epilogue() || 0; // the fort finishes falling, or the boss dying, before anything covers it
   again = { kind: m.kind, mode: m.mode, boss: m.boss, human: m.human, difficulty: m.difficulty }; closeModal();
   setTimeout(() => {
     if (!view) return; music(null); sfx(m.win ? 'victory' : 'defeat');
@@ -162,7 +163,7 @@ on('match_end', (m) => {
       <table class="stats"><thead><tr><th>Commander</th><th>Damage</th><th>Kills</th><th>Base</th><th>Healed</th></tr></thead><tbody>${m.stats.map((s) => `<tr class="${s === me ? 'me' : ''} t${s.team === me.team ? 'a' : 'f'}"><td>${esc(s.name)}</td><td>${num(s.damage)}</td><td>${s.kills}</td><td>${num(s.baseDamage)}</td><td>${num(s.healed)}</td></tr>`).join('')}</tbody></table>
       <div class="row"><button class="btn big" data-act="home">Return home</button>${m.kind === 'war' ? '' : '<button class="btn big gold" data-act="again">Battle again</button>'}</div></div>`, { lock: true });
     if (m.win) confetti($('#confetti'));
-  }, m.reason === 'surrender' ? 200 : 900);
+  }, Math.max(m.reason === 'surrender' ? 200 : 900, last));
 });
 
 /* ---------------------------------------------------------------- dialogs */

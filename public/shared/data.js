@@ -846,11 +846,26 @@ export const fortMax = (level, walls = 1) => Math.round(fort(level).hp * wallsMu
 export const baseMax = (tier, walls = 1) => fortMax(firstLevel(tier), walls);
 export const partMax = (part, max) => Math.round(max * PARTS[part].share);
 export const baseHp = (base, max) => (base.destroyed ? 0 : Math.max(0, max - PART_KEYS.reduce((a, k) => a + Math.min(partMax(k, max), base.dmg[k] || 0), 0)));
-/** Split `n` battle damage over the components, outermost first. */
-export function spreadDamage(base, n, max) {
-  const dmg = { ...base.dmg };
-  for (const k of PART_KEYS) { const take = Math.min(n, Math.max(0, partMax(k, max) - (dmg[k] || 0))); dmg[k] = (dmg[k] || 0) + take; n -= take; }
-  return dmg;
+/** The sections of a fort that still have health left. */
+export const standing = (base, max) => PART_KEYS.filter((k) => partMax(k, max) > (base.dmg[k] || 0));
+/**
+ * Land `n` damage on one section picked at random from those still standing. What a broken section cannot take spills over to another.
+ * `roll` gives numbers from 0 to 1. Returns the new damage, what each section lost, and the section that was struck first (null if none stands).
+ */
+export function strikeBase(base, n, max, roll = Math.random) {
+  const dmg = { ...base.dmg }, hit = {}; let part = null;
+  while (n > 0) {
+    const up = standing({ dmg }, max); if (!up.length) break;
+    const k = up[Math.min(up.length - 1, Math.floor(roll() * up.length))], take = Math.min(n, partMax(k, max) - (dmg[k] || 0));
+    dmg[k] = (dmg[k] || 0) + take; hit[k] = (hit[k] || 0) + take; n -= take; part ??= k;
+  }
+  return { dmg, hit, part };
+}
+/** How badly each section is hurt, 0 to 1 in the order of PART_KEYS, or null for a fort without a scratch. This is all a picture of the fort needs. */
+export function scars(base, max) {
+  if (base.destroyed) return PART_KEYS.map(() => 1);
+  const s = PART_KEYS.map((k) => { const f = Math.min(1, (base.dmg?.[k] || 0) / partMax(k, max)); return f > 0 ? Math.max(0.01, Math.round(f * 100) / 100) : 0; });
+  return s.some(Boolean) ? s : null;
 }
 /** Cost of repairing one component, or `all`. A destroyed base can only be rebuilt whole, and the price scales with Flag Level. */
 export function repairCost(base, max, part, flagLevel = 1) {

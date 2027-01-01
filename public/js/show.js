@@ -1,7 +1,7 @@
 // Set pieces: the living home town, pack opening, the prize wheel, confetti.
 import * as D from '../shared/data.js';
 import { drawUnit, look, img } from './art.js';
-import { TOWN, drawTownArt, smoke, flames, waveFlag, puff } from './bases.js';
+import { TOWN, drawTownArt, drawTownScars, smoke, waveFlag, puff } from './bases.js';
 import { Sky } from './weather.js';
 import { $, $$, esc, num, icon, hydrate, calm } from './ui.js';
 import { sfx } from './audio.js';
@@ -13,7 +13,7 @@ function fit(cv) { const d = Math.min(2, devicePixelRatio || 1), w = cv.clientWi
 let townAt = null; // sideways scroll on narrow screens, kept between repaints
 /** The home scene: the painted town for your tier, with smoke, banners, weather, and a parade that grows with your army. */
 export function paintTown(box, p, weather) {
-  if (!box) return; const still = $('#town', box), cv = $('#muster', box), pan = $('.town-pan', box), f = p.flag, tier = f.base.tier, T = TOWN[tier], src = `/assets/bases/tier${tier}.webp`, sky = new Sky(weather.id, 0.72), hurt = f.base.destroyed ? 1 : 1 - f.base.hp / f.base.max, n = Math.min(21, Math.max(4, Math.round(Math.sqrt(p.armySize) * 0.9))), kinds = Object.entries(p.army).filter(([, c]) => c > 0).sort((a, b) => b[1] - a[1]), troops = [];
+  if (!box) return; const still = $('#town', box), cv = $('#muster', box), pan = $('.town-pan', box), f = p.flag, tier = f.base.tier, T = TOWN[tier], src = `/assets/bases/tier${tier}.webp`, sky = new Sky(weather.id, 0.72), hurt = D.scars(f.base, f.base.max), n = Math.min(21, Math.max(4, Math.round(Math.sqrt(p.armySize) * 0.9))), kinds = Object.entries(p.army).filter(([, c]) => c > 0).sort((a, b) => b[1] - a[1]), troops = [];
   for (const [id, c] of kinds) for (let i = Math.max(1, Math.round((c / p.armySize) * n)); i > 0 && troops.length < n; i--) troops.push(id);
   const centre = () => { const m = pan.scrollWidth - pan.clientWidth; if (m > 4) pan.scrollLeft = townAt ?? Math.max(0, Math.min(m, (T.pins.keep[0] * 0.65 + T.pins.barracks[0] * 0.35) / 1280 * pan.scrollWidth - pan.clientWidth / 2)); }; centre(); pan.addEventListener('scroll', () => { if (pan.isConnected && pan.scrollWidth > pan.clientWidth + 4) townAt = pan.scrollLeft; }, { passive: true });
   let done = '', last = 0;
@@ -26,8 +26,8 @@ export function paintTown(box, p, weather) {
     g.save(); g.scale(k, k); g.globalCompositeOperation = 'lighter'; const [kx, ky] = T.pins.keep, r = 330; g.globalAlpha = 0.13 + Math.sin(t * 0.9) * 0.035; g.drawImage(puff('255,190,96'), kx - r, ky - r * 0.5, r * 2, r * 2); for (const [x, y] of T.fires) { const q = 46 + Math.sin(t * 7 + x) * 5; g.globalAlpha = 0.5 + Math.sin(t * 11) * 0.08; g.drawImage(puff('255,140,50'), x - q, y - q, q * 2, q * 2); } g.restore();
     g.save(); g.scale(k, k); for (const [x, y, s] of T.smoke) smoke(g, x, y, 22 * s, t + x, { a: 0.24 * Math.min(1, s + 0.3) });
     for (const [x, y, s] of T.poles) waveFlag(g, f, x, y, s, t + x * 0.01);
+    if (hurt) drawTownScars(g, tier, hurt, t); // each broken section of the fort shows it
     const [tx, ty, tw, th, size] = T.troops, rows = Math.ceil(troops.length / 7); troops.forEach((id, i) => { const row = Math.floor(i / 7), m = Math.min(7, troops.length - row * 7), x = tx + tw / 2 + ((i % 7) - (m - 1) / 2) * (tw / 7), y = ty + (rows > 1 ? (row / (rows - 1)) * th : th / 2), s = size * look(id).scale; g.globalAlpha = 0.6; g.drawImage(puff('10,8,6'), x - s * 0.34, y - s * 0.1, s * 0.68, s * 0.2); g.globalAlpha = 1; drawUnit(g, id, x, y - Math.abs(Math.sin(t * 2 + i * 1.3)) * 1.6, s, { t: t + i * 0.13, skin: p.equip[id] }); });
-    if (hurt > 0.02) { const spots = [T.pins.gate, T.pins.keep, T.pins.barracks, T.pins.forge, T.pins.market]; for (let i = 0; i < Math.ceil(hurt * 5); i++) { const [x, y] = spots[i], s = 20 + hurt * 22; if (hurt > 0.25) flames(g, x + 44, y + 12, s, t + i); smoke(g, x + 44, y, s * 1.4, t + i * 2, { dark: true, a: 0.3 + hurt * 0.25 }); } }
     g.restore(); sky.draw(g, w, h, t);
   };
   const loop = (ts) => { if (!cv.isConnected) return; requestAnimationFrame(loop); if (ts - last < 32) return; last = ts; draw(calm.matches ? 600 : ts); };

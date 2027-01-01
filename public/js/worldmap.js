@@ -96,7 +96,7 @@ export class WorldMap {
     for (const { e, boss, x, y, ph } of stand) {
       if (boss) { const b = D.bossById(boss), s = Math.max(108, 50 / z); this.lair(g, b, boss, x, y, t, s / 108); named.push({ n: b.name, lv: null, x, y: y + (s / 108) * 36, kind: 'boss', p: 1e3 }); continue; }
       const mine = e.id === this.mine, ally = this.allies.has(e.id), cw = Math.max(CASTLE[e.tier] || 140, (38 + Math.min(4, e.tier) * 5 + Math.max(0, e.tier - 4) * 2) / z), k = cw / (CASTLE[e.tier] || 140), glow = mine ? '255,206,96' : ally ? rgbOf(ALLY).join() : rgbOf(rimOf(e)).join(); g.save(); g.globalCompositeOperation = 'lighter'; if (mine || ally || far) { g.globalAlpha = (far ? 0.62 : 0.3) + Math.sin(t * 2) * 0.07; g.drawImage(puff(glow), x - cw * 0.78, y - cw * 0.56, cw * 1.56, cw * 1.1); } g.restore();
-      drawKeep(g, { tier: e.tier, castle: e.castle, flag: e, ruin: e.destroyed }, x, y + 32 * k * (far ? 0.55 : 1), cw, { t: t + ph, flagW: Math.max(cw * 0.25, 21 / z) }); named.push({ n: e.name, lv: e.level, x, y: y + (far ? 21 : 34) * k, kind: mine ? 'mine' : ally ? 'ally' : '', p: mine ? 1e4 : ally ? 5e3 : e.level });
+      drawKeep(g, { tier: e.tier, castle: e.castle, flag: e, ruin: e.destroyed, scars: e.scars }, x, y + 32 * k * (far ? 0.55 : 1), cw, { t: t + ph, flagW: Math.max(cw * 0.25, 21 / z) }); named.push({ n: e.name, lv: e.level, x, y: y + (far ? 21 : 34) * k, kind: mine ? 'mine' : ally ? 'ally' : '', p: mine ? 1e4 : ally ? 5e3 : e.level });
     }
     this.frontier(g, t, seen);
     this.plates(g, named); this.clouds(g, d, w, h, t);

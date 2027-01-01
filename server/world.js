@@ -152,7 +152,7 @@ export const ready = (p) => { if (!p.setup) fail('Raise your flag first'); };
 
 export function pub(e) {
   const tiles = byOwner.get(e.id)?.size || 0;
-  return { ...flagRef(e), level: levelOf(e), pts: points(e), tier: e.base.tier, fort: fortLevel(e), home: e.home, ai: !!e.ai, tiles, open: e.open, owner: ownerP(e)?.name || null, ownerPid: e.owner, online: e.members.some((m) => H.online.has(m.pid)), destroyed: e.base.destroyed, castle: ownerP(e)?.castle || null, members: e.members.length, wins: e.wins, crowns: e.crowns, dormant: !!e.owner && ownerP(e)?.empire !== e.id, dev: isDev(e) };
+  return { ...flagRef(e), level: levelOf(e), pts: points(e), tier: e.base.tier, fort: fortLevel(e), home: e.home, ai: !!e.ai, tiles, open: e.open, owner: ownerP(e)?.name || null, ownerPid: e.owner, online: e.members.some((m) => H.online.has(m.pid)), destroyed: e.base.destroyed, castle: ownerP(e)?.castle || null, scars: (!e.ai && !e.base.destroyed && D.scars(e.base, maxHp(e))) || undefined, members: e.members.length, wins: e.wins, crowns: e.crowns, dormant: !!e.owner && ownerP(e)?.empire !== e.id, dev: isDev(e) };
 }
 /** Everything a member may see about the Flag they fight for. */
 export function view(p) {
@@ -586,12 +586,15 @@ export const actions = {
 };
 
 /* --------------------------------------------------------- battle results */
-/** Persist what a battle did to a base. Returns a summary for the result screen. */
-export function applyDamage(e, hpLost, fell) {
+/** Persist what a battle did to a base, section by section: `struck` is what each one lost. Returns a summary for the result screen. */
+export function applyDamage(e, hpLost, fell, struck = {}) {
   if (!e || e.ai) return null;
   const max = maxHp(e);
   if (e.base.destroyed) return { destroyed: true, hp: 0, max, lost: 0 };
-  e.base.dmg = D.spreadDamage(e.base, hpLost, max);
+  const dmg = { ...e.base.dmg }; let left = hpLost;
+  for (const k of D.PART_KEYS) { const n = Math.min(left, struck[k] || 0, Math.max(0, D.partMax(k, max) - (dmg[k] || 0))); if (n > 0) { dmg[k] = (dmg[k] || 0) + n; left -= n; } }
+  e.base.dmg = D.strikeBase({ dmg }, left, max).dmg; // whatever no longer fits, because another battle broke that section meanwhile, lands on one still standing
+  if (hpLost > 0 && e.home) dirty.add(W.chunkOf(e.home));
   if (fell || baseHp(e) <= 0) { TR.settleAll(e); e.base.destroyed = true; e.base.dmg = {}; note(e, 'The base was destroyed in battle'); }
   return { destroyed: e.base.destroyed, hp: baseHp(e), max, lost: hpLost };
 }

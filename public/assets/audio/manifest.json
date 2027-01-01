@@ -1,0 +1,22 @@
+{
+  "menu_theme": "menu_theme.mp3",
+  "battle_theme": null,
+  "boss_theme": null,
+  "victory": null,
+  "defeat": null,
+  "impact": "impact.mp3",
+  "impact_heavy": "impact_heavy.mp3",
+  "slash": "slash.mp3",
+  "tag_drop": "tag_drop.mp3",
+  "whoosh": "whoosh.mp3",
+  "hit_melee": null,
+  "hit_ranged": null,
+  "cast": null,
+  "cannon": null,
+  "fort_hit": null,
+  "fort_collapse": null,
+  "deploy": null,
+  "walk": null,
+  "coin": null,
+  "horn": null
+}

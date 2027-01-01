@@ -70,14 +70,38 @@ function variant(id, skin, mode) {
   }
   return c;
 }
+/**
+ * The same painting, standing in the light: a bright rim toward the sun, shade down the far side, darker feet, and a sliver of its own
+ * thickness behind it. Nothing is repainted, so the style stays exactly as it was. The sun is at the upper left of the screen, so a picture
+ * that will be drawn mirrored is lit from its other side. pitch: 1 faces us, 0 is side on, -1 shows its back.
+ */
+const reliefs = new Map();
+export function relief(pic, key, mirror = false, pitch = 0, thick = 0.016) {
+  const k = `${key}|${mirror ? 1 : 0}${pitch}`; let c = reliefs.get(k); if (c) return c;
+  const w = pic.naturalWidth || pic.width, h = pic.naturalHeight || pic.height, sun = mirror ? 1 : -1, make = () => { const q = document.createElement('canvas'); q.width = w; q.height = h; return q; }, tmp = make(), z = tmp.getContext('2d'); c = make(); const g = c.getContext('2d');
+  const wash = (mode, a, x0, y0, x1, y1, ...stops) => { const G = g.createLinearGradient(x0, y0, x1, y1); stops.forEach((s, i) => G.addColorStop(i / (stops.length - 1), s)); g.globalCompositeOperation = mode; g.globalAlpha = a; g.fillStyle = G; g.fillRect(0, 0, w, h); };
+  const shape = (color, a, dx, dy) => { z.globalCompositeOperation = 'source-over'; z.globalAlpha = 1; z.clearRect(0, 0, w, h); z.drawImage(pic, 0, 0); z.globalCompositeOperation = dx == null ? 'source-atop' : 'source-in'; z.globalAlpha = a; z.fillStyle = color; z.fillRect(0, 0, w, h); z.globalAlpha = 1; if (dx != null) { z.globalCompositeOperation = 'destination-out'; z.drawImage(pic, dx, dy); } };
+  const lit = sun < 0 ? 0 : w, d = Math.max(1, w * 0.011);
+  g.drawImage(pic, 0, 0);
+  if (pitch > 0) { wash('soft-light', 0.5, 0, 0, 0, h, '#ffe9c0', '#fff3dc', '#806a58'); wash('multiply', 0.3, lit, 0, w - lit, 0, '#ffffff', '#ffffff', '#6f7396'); } else if (pitch < 0) { wash('multiply', 0.55, 0, 0, 0, h, '#c3c8e2', '#8f94b8', '#6a6c90'); wash('soft-light', 0.4, lit, 0, w - lit, 0, '#ffe2ac', '#808080', '#39405e'); } else { wash('soft-light', 0.5, lit, 0, w - lit, h * 0.25, '#fff0cc', '#808080', '#2e3450'); wash('multiply', 0.4, lit, 0, w - lit, 0, '#ffffff', '#f4f2f6', '#6c7198'); }
+  wash('multiply', 0.5, 0, h * 0.62, 0, h, '#ffffff', '#5d5a72');
+  g.globalAlpha = 1; g.globalCompositeOperation = 'destination-in'; g.drawImage(pic, 0, 0);
+  shape('#1a1834', 1, sun * d * 1.5, -d * 1.2); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 0.34; g.drawImage(tmp, 0, 0);
+  shape(pitch < 0 ? '#ffe6b4' : '#fff4d6', 1, -sun * d, d); g.globalCompositeOperation = 'screen'; g.globalAlpha = pitch < 0 ? 0.62 : 0.46; g.drawImage(tmp, 0, 0);
+  if (thick) { shape('#0e0c18', 0.74); g.globalCompositeOperation = 'destination-over'; g.globalAlpha = 1; for (const n of [0.5, 1]) g.drawImage(tmp, -sun * w * thick * n * (pitch ? 0.6 : 1), h * thick * 0.35 * n); }
+  reliefs.set(k, c); return c;
+}
+/** Let go of the lit copies when a battle is over. */
+export const dropReliefs = () => reliefs.clear();
 export const preload = (ids) => Promise.race([Promise.all(ids.map((id) => { const i = img(look(id).src); return i.ok ? 0 : new Promise((r) => { i.addEventListener('load', r, { once: true }); i.addEventListener('error', r, { once: true }); }); })), new Promise((r) => setTimeout(r, 6000))]);
 
 /**
  * Draw a character standing at (x, y). `h` is the height in pixels.
- * o: { skin, flip, flash 0..1, hurt 0..1 (the red that follows the white), alpha, rot, sx, sy, t, bend (see warp() in anim.js) }
+ * o: { lit (stand in the battlefield's light), pitch -1..1 (see relief()), skin, flip, flash 0..1, hurt 0..1 (the red that follows the white), alpha, rot, sx, sy, t, bend (see warp() in anim.js) }
  */
 export function drawUnit(g, id, x, y, h, o = {}) {
-  const pic = variant(id, o.skin); if (!pic) return false; const left = look(id).left, bend = o.bend && (left ? { ...o.bend, lean: -o.bend.lean } : o.bend); // some beasts were painted facing left
+  let pic = variant(id, o.skin); if (!pic) return false; const left = !!look(id).left, mirror = !o.flip === left, bend = o.bend; // some beasts were painted facing left
+  if (o.lit) pic = relief(pic, `${id}|${o.skin || ''}`, mirror, Math.round(o.pitch || 0));
   const aura = o.skin && AURA[D.SKINS[o.skin]?.aura];
   g.save(); g.translate(x, y);
   if (aura) {
@@ -86,10 +110,11 @@ export function drawUnit(g, id, x, y, h, o = {}) {
   }
   if (o.alpha != null) g.globalAlpha = o.alpha;
   if (o.rot) g.rotate(o.rot);
-  g.scale((!o.flip === left ? -1 : 1) * (o.sx || 1), o.sy || 1);
+  if (o.pitch) g.transform(1, 0, o.pitch * (o.flip ? 0.05 : -0.05), 1 - Math.abs(o.pitch) * 0.035, 0, 0); // walking toward us or away tips the whole figure a little
+  g.scale((mirror ? -1 : 1) * (o.sx || 1), o.sy || 1);
   g.imageSmoothingQuality = 'high';
   const how = o.flash > 0.1 ? 'flash' : o.hurt > 0.1 ? 'hurt' : null, p = how ? variant(id, o.skin, `${how}:${Math.ceil(o[how] * 5)}`) : pic; // the wash is part of the picture, so the bands of a bent figure never show
-  if (bend && (o.alpha ?? 1) > 0.99) warp(g, p, h, bend); else g.drawImage(p, -h / 2, -h * 0.965, h, h); // art sits about 3.5% above the bottom edge
+  if (bend && (o.alpha ?? 1) > 0.99) warp(g, p, h, bend, left ? -1 : 1, (o.pitch || 0) * 0.13); else g.drawImage(p, -h / 2, -h * 0.965, h, h); // art sits about 3.5% above the bottom edge
   g.restore();
   return true;
 }

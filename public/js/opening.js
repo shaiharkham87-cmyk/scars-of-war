@@ -162,7 +162,7 @@ export function opening({ onMusic = () => {} } = {}) {
   const el = $('#opening'); let end, over = false, raf = 0, scene = null, sung = false; const done = new Promise((r) => { end = r; });
   const sing = () => { if (!sung) { sung = true; onMusic(); } };
   // Nothing behind the opening can be reached until it is over.
-  const behind = [...$('#app > *'), ...$('body > :not(#app, #opening, script)')];
+  const behind = [...$$('#app > *'), ...$$('body > :not(#app, #opening, script)')];
   const finish = (quiet) => { if (over) return; over = true; cancelAnimationFrame(raf); hush(false); removeEventListener('resize', fit); for (const e of behind) e.inert = false; el.dataset.state = 'done'; el.hidden = true; el.innerHTML = ''; if (!quiet) sing(); end(); };
   const fit = () => { if (scene) { scene.shine = scene.beam = scene.heat = null; scene.fit(); } };
   if (Q.get('intro') === 'skip') { finish(); return { done, cut: () => {} }; }

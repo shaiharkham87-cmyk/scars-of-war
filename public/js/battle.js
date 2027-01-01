@@ -1,0 +1,173 @@
+// The battle screen: HUD, orders, and the animated replay of each resolved round.
+import * as D from '../shared/data.js';
+import { $, $$, esc, num, icon, hydrate, price, toast, calm, perkBar, perkCount, tierName } from './ui.js';
+import { act } from './net.js';
+import { sfx, music } from './audio.js';
+import { preload } from './art.js';
+import { flagEl } from './flags.js';
+import { Board, TEAM, drawShot } from './board.js';
+
+const ROLES = ['Tank', 'Fighter', 'Ranged', 'Mage', 'Swarm', 'Support', 'Flying', 'Siege'];
+const SOUND = { arrow: 'arrow', stone: 'arrow', ring: 'arrow', bolt: 'arrow', harpoon: 'arrow', storm: 'storm', ball: 'blast', bomb: 'blast', null: 'melee' };
+export const wagerText = (s) => (!s || s.type === 'friendly' ? 'Friendly match' : s.type === 'land' ? `${s.amount} ${s.amount === 1 ? 'territory' : 'territories'} at stake` : s.type === 'gems' ? `${num(s.amount)} earned gems each` : `${num(s.amount)} ${D.MAT_NAMES[s.mat]} each`);
+
+export class BattleView {
+  constructor(el, m, { mats, leave, skins }) {
+    Object.assign(this, { el, m, team: m.team, mats, leave, skins, ents: new Map(), fx: [], shots: [], pops: [], script: [], mode: null, sel: null, hand: 0, st: m.st, you: m.you, phase: m.phase, dead: false });
+    this.until = performance.now() + m.phase.left; this.startAt = performance.now() + m.startsIn;
+    this.weather = D.WEATHER.find((w) => w.id === m.weather); this.boss = m.boss && D.bossById(m.boss);
+    const side = (t) => { const ps = m.players.filter((p) => p.team === t), b = m.bases[t]; return `<div class="bt-side ${t === this.team ? 'ally' : 'foe'}">${flagEl(b?.flag || ps[0]?.flag, 'big')}<div class="bt-who"><b>${ps.map((p) => esc(p.name) + (p.ai ? ' <i>AI</i>' : '')).join(' & ')}</b><div class="hpbar" data-hp="${t}"><i></i><span></span></div></div></div>`; };
+    el.innerHTML = `<header class="bt-top">${side(this.team)}<div class="bt-mid"><b id="bt-phase"></b><span id="bt-clock"></span><small id="bt-round"></small></div>${this.boss ? `<div class="bt-side foe"><img class="bt-boss" src="/assets/bosses/${this.boss.art || this.boss.id}.png" alt=""><div class="bt-who"><b>${esc(this.boss.name)} <i id="bt-ph"></i></b><div class="hpbar boss" data-hp="boss"><i></i><u style="left:60%"></u><u style="left:30%"></u><span></span></div></div></div>` : side(1 - this.team)}
+      <button class="bt-quit" aria-label="Surrender">${icon('flag')}</button></header>
+      <div class="bt-stage"><canvas id="field" aria-label="Battlefield"></canvas><div class="bt-badges"><span class="wx" style="--w:${this.weather.color}" title="${esc(this.weather.fx.join('. '))}">${icon(this.weather.icon)} ${this.weather.name}</span><span class="stake">${m.war ? `${icon('wars')} ${m.war.defending ? 'Defending' : 'War'}: ` : ''}${this.boss ? 'Boss battle' : wagerText(m.stake)}</span>${m.bases.map((b, t) => (b?.land && b.land.hp ? `<span class="stake land ${t === this.team ? '' : 'foe'}" title="Level ${b.land.level}, ${num(b.land.soldiers)} soldiers stationed">${icon('territories')} ${esc(b.land.name)}${b.land.tiles > 1 ? ` and ${b.land.tiles - 1} more` : ''}: +${num(b.land.hp)} HP${b.land.guards ? `, ${b.land.guards} ${b.land.guards === 1 ? 'guard' : 'guards'}` : ''}</span>` : '')).join('')}</div><div id="bt-over"></div><div class="bt-tip" id="bt-tip" role="status"></div></div>
+      <footer class="bt-hand"><div id="bt-orders"></div><div class="bt-row"><div class="cp" id="bt-cp"></div><div class="bt-cards" id="bt-cards"></div><div class="bt-crafts" id="bt-crafts"></div><button class="btn big gold" id="bt-end">End Turn</button></div></footer>`;
+    el.hidden = false; document.body.classList.add('in-battle'); music('battle');
+    this.cv = $('#field', el); this.board = new Board(this.cv, { team: this.team, boss: m.boss, weather: this.weather });
+    preload([...m.deck, ...m.st.ents.filter((e) => e.k === 'u').map((e) => e.u), ...(m.boss ? [m.boss] : [])]);
+    this.sync(m.st); this.hud(); this.cards(); this.bind();
+    if (m.startsIn > 900) this.banner(m.war ? (m.war.defending ? 'You are under attack!' : 'War!') : this.boss ? this.boss.name : 'Prepare for battle', m.war ? `${m.war.attacker} marches on ${m.war.defender}` : this.boss ? this.boss.title : wagerText(m.stake), m.war?.defending ? 'bad' : '', Math.min(2600, m.startsIn));
+    sfx(m.war || this.boss ? 'roar' : 'horn');
+    let last = performance.now(); const loop = (now) => { if (this.dead) return; requestAnimationFrame(loop); const dt = Math.min(0.05, (now - last) / 1000); last = now; this.frame(now, dt); }; requestAnimationFrame(loop);
+  }
+  destroy() { this.dead = true; this.ac?.abort(); this.el.hidden = true; this.el.innerHTML = ''; document.body.classList.remove('in-battle'); }
+  get mine() { return this.phase.phase === 'plan' && this.phase.team === this.team && !this.phase.done[this.m.seat]; }
+
+  /* ------------------------------------------------------------ messages */
+  onTurn(m) {
+    this.flush(); this.phase = m; this.until = performance.now() + m.left; this.st = m.st; this.you = m.you; this.mode = null; this.sel = null; this.sync(m.st); this.hud(); this.cards();
+    if (this.mine) { sfx('turn'); this.banner('Your turn', m.round === D.DRUMS_FROM ? 'War drums sound. Every blow now lands harder each round.' : `Round ${m.round}`, '', 1100); } else this.banner("Opponent's turn", `Round ${m.round}`, 'bad', 800);
+  }
+  onBoard(m) { const prev = new Set(this.st.ents.map((e) => e.id)); this.phase = m; this.until = performance.now() + m.left; this.st = m.st; this.you = m.you; this.sync(m.st); const added = m.st.ents.filter((e) => !prev.has(e.id)); if (added.length) { sfx('deploy'); const mineNew = added.find((e) => e.k === 'u' && e.s === this.m.seat && e.t === this.team); if (mineNew && this.mine) this.sel = mineNew.id; } if (this.sel && !this.ents.has(this.sel)) this.sel = null; this.hud(); this.cards(); }
+  onHelp(m) { this.banner(m.team === this.team ? 'Reinforcements!' : 'Enemy reinforcements', `${m.from} sent ${D.UNITS[m.unit].name}`, m.team === this.team ? '' : 'bad', 1500); }
+  onMats(mats) { this.mats = mats; this.cards(); }
+  onResolve(m) {
+    this.flush(); this.phase = { phase: 'resolve', team: -1, round: m.round, done: [] }; this.until = performance.now() + m.ms; this.next = m.st; this.mode = null; this.sel = null; this.you = m.you; this.hud(); this.cards();
+    // Lay the server's events on a timeline that fits its pause. Effects of a hit land when the blow or projectile arrives.
+    const W = { mv: 0.7, at: 1, ph: 4, ab: 2.500, die: 0.3, sp: 0.5, bo: 0.4 }, total = m.ev.reduce((n, e) => n + (W[e[0]] || 0), 0), unit = Math.max(0, m.ms - 650) / Math.max(1, total), t0 = performance.now() + 150; let cur = 0, hit = 0;
+    for (const e of m.ev) { const k = e[0]; if (k === 'at') { this.script.push([t0 + cur, e]); hit = cur + (e[3] ? 260 : 130); cur += unit; } else if (k === 'mv') { this.script.push([t0 + cur, e]); cur += W.mv * unit; hit = cur; } else { const at = Math.max(hit, 0); this.script.push([t0 + at, e]); if (W[k]) { cur = Math.max(cur, at) + W[k] * unit * (k === 'die' ? 0.3 : 1); if (k === 'ph' || k === 'ab') hit = cur; } } }
+    this.script.sort((a, b) => a[0] - b[0]);
+  }
+  /** Jump to the end of a replay that is still running. */
+  flush() { if (this.next) { for (const [, e] of this.script) if (e[0] === 'hb') this.baseHp(e[1], e[3]); this.script = []; this.sync(this.next); this.st = this.next; this.next = null; this.hud(); } }
+  sync(st) {
+    const seen = new Set();
+    for (const s of st.ents) { seen.add(s.id); let e = this.ents.get(s.id); const [x, y] = this.at(s); if (!e) { e = { born: performance.now() }; this.ents.set(s.id, e); } const keep = e.path ? { x: e.x, y: e.y } : { x, y }; Object.assign(e, { sh: 0, sl: 0, tg: null, fr: 0 }, s, keep); }
+    for (const [id, e] of this.ents) if (!seen.has(id) && !e.dying) this.ents.delete(id);
+  }
+  at(e) { if (!this.board.layout()) return [0, 0]; if (e.u === 'bridge') { const a = this.board.pos(4, e.r), b = this.board.pos(5, e.r); return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; } return this.board.pos(e.c, e.r); }
+  ref(r) { if (typeof r === 'number') { const e = this.ents.get(r); return e && [e.x, e.y - this.board.size * (e.k === 's' ? 0.45 : 0.3)]; } const t = Number(r[1]), [x, y] = this.board.basePos(t); return [x, y - this.board.baseSize() * (r[0] === 'g' ? 0.5 : 0.28)]; }
+
+  /* -------------------------------------------------------------- replay */
+  play(e, now) {
+    const [k, id] = e, x = this.ents.get(id), S = this.board.size;
+    switch (k) {
+      case 'mv': if (x) { x.path = [[x.x, x.y], ...e[2].map(([c, r]) => this.board.pos(c, r))]; x.t0 = now; x.dur = Math.min(420, 150 * e[2].length + 60); [x.c, x.r] = e[2].at(-1); } break;
+      case 'at': { const a = this.ref(id), b = this.ref(e[2]); if (!a || !b) break; if (x) { const d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, n = e[3] ? -S * 0.08 : S * 0.34; x.lunge = { x: ((b[0] - a[0]) / d) * n, y: ((b[1] - a[1]) / d) * n, t0: now }; } if (e[3]) this.shots.push({ x0: a[0], y0: a[1], x1: b[0], y1: b[1], kind: e[3], t0: now }); sfx(SOUND[e[3]] || 'magic'); break; }
+      case 'hp': if (x) { x.hp = e[3]; x.sh = e[4]; if (e[2] < 0) { x.hit = now; this.pop(x.x, x.y - S * 0.7, num(-e[2]), x.t === this.team ? '#ff9aa4' : '#fff3c4'); } else if (e[2] > 0) this.pop(x.x, x.y - S * 0.7, '+' + num(e[2]), '#8ff0a8'); if (x.boss) this.bossHp(x); } break;
+      case 'hb': this.baseHp(id, e[3]); this.shake = { team: id, t0: now }; { const [a, b] = this.board.basePos(id); this.pop(a, b - this.board.baseSize() * 0.55, '-' + num(e[2]), '#ffd76a', 1.400); } if (e[3] <= 0) { sfx('tower'); this.burst(id); } break;
+      case 'die': if (x) { x.dying = now; x.hp = 0; sfx(x.k === 's' ? 'tower' : 'death'); } break;
+      case 'bo': { const [a, b] = this.board.pos(e[1], e[2]); this.fx.push({ x: a, y: b, r: this.board.cw * (e[3] + 0.65), t0: now, kind: e[4] }); sfx('blast'); break; }
+      case 'sp': { const s = e[1], [a, b] = this.at(s); this.ents.set(s.id, { sh: 0, sl: 0, ...s, x: a, y: b, born: now }); break; }
+      case 'sh': if (x) x.sh = e[2]; break; case 'sl': if (x) x.sl = 1; break; case 'he': sfx('heal'); break; case 'st': if (x) x.st = e[2]; break;
+      case 'ph': sfx('roar'); this.banner(`Phase ${id}: ${e[2]}`, id === 3 ? `${this.boss.name} leaves the throne and marches on your base` : 'New abilities unlocked', 'rage', 1700); this.shake = { team: 0, t0: now }; $('#bt-ph').textContent = `Phase ${id}`; break;
+      case 'ab': this.tag(id); sfx('warn'); break; case 'mk': this.st = { ...this.st, marks: id }; break; case 'pk': if (x && D.PERKS[x.u]) this.pop(x.x, x.y - S * 0.95, D.PERKS[x.u].name, '#ffd76a', 0.8); break; case 'dr': toast(`${this.boss.name} drained ${id} Command Points`, 'bad'); break;
+    }
+  }
+  pop(x, y, text, color, big = 1) { if (this.pops.length < 60) this.pops.push({ x: x + (Math.random() - 0.5) * 16, y, text, color, big, t0: performance.now() }); }
+  burst(team) { const [x, y] = this.board.basePos(team); for (let i = 0; i < 6; i++) this.fx.push({ x: x + (Math.random() - 0.5) * 80, y: y - Math.random() * 90, r: 40 + Math.random() * 40, t0: performance.now() + i * 130, kind: 'fire' }); }
+  tag(t) { const d = document.createElement('div'); d.className = 'bt-ability'; d.textContent = t; $('#bt-over', this.el).append(d); setTimeout(() => d.remove(), 1300); }
+  banner(a, b = '', cls = '', ms = 1200) { const o = $('#bt-over', this.el); $('.bt-banner', o)?.remove(); o.insertAdjacentHTML('beforeend', `<div class="bt-banner ${cls}"><b>${esc(a)}</b><span>${esc(b)}</span></div>`); const n = o.lastElementChild; setTimeout(() => n.remove(), ms); }
+
+  frame(now, dt) {
+    const B = this.board; if (!B.layout()) return; const t = now / 1000, g = B.g, S = B.size;
+    while (this.script.length && this.script[0][0] <= now) this.play(this.script.shift()[1], now);
+    if (this.next && !this.script.length && now > this.until - 120) this.flush();
+    for (const [id, e] of this.ents) {
+      if (e.path) { const q = Math.min(1, (now - e.t0) / e.dur), f = q * (e.path.length - 1), i = Math.min(e.path.length - 2, Math.floor(f)), k = f - i, [a, b] = [e.path[i], e.path[i + 1]]; e.x = a[0] + (b[0] - a[0]) * k; e.y = a[1] + (b[1] - a[1]) * k; e.walk = f; if (q >= 1) { e.path = null; e.walk = 0; } } else [e.x, e.y] = this.at(e);
+      e.lx = e.ly = e.rot = 0; if (e.lunge) { const q = (now - e.lunge.t0) / 300; if (q >= 1) e.lunge = null; else { const k = Math.sin(q * Math.PI); e.lx = e.lunge.x * k; e.ly = e.lunge.y * k; e.rot = k * 0.12; } }
+      e.flash = e.hit ? Math.max(0, 1 - (now - e.hit) / 190) * 0.85 : 0; const age = (now - (e.born || 0)) / 260; e.alpha = age < 1 ? Math.max(0.15, age) : 1;
+      if (e.dying) { const q = (now - e.dying) / 480; if (q >= 1) { this.ents.delete(id); continue; } e.alpha = 1 - q; e.rot = q * 0.9; e.ly = q * 8; }
+    }
+    const hi = [], sel = this.sel && this.ents.get(this.sel);
+    if (this.mine && this.mode?.k === 'unit') for (let c = 0; c < D.COLS; c++) for (let r = 0; r < D.ROWS; r++) if (D.inZone(this.team, c) && !this.who(c, r)) hi.push([c, r, TEAM.ally]);
+    if (this.mine && this.mode?.k === 'craft') for (let c = 0; c < D.COLS; c++) for (let r = 0; r < D.ROWS; r++) if (!D.craftSpot(this.team, this.mode.id, c, r) && (this.mode.id === 'bridge' ? ![...this.ents.values()].some((e) => e.u === 'bridge' && e.r === r) : !this.who(c, r))) hi.push([c, r, '#ffc94d']);
+    if (this.hover && hi.some((h) => h[0] === this.hover[0] && h[1] === this.hover[1])) hi.push([...this.hover, '#ffffff', '66']);
+    if (sel?.k === 'u' && !this.mode) for (let c = 0; c < D.COLS; c++) for (let r = 0; r < D.ROWS; r++) if (D.cheb(sel, { c, r }) <= sel.rng && !(sel.c === c && sel.r === r)) hi.push([c, r, sel.t === this.team ? '#a9c8ff' : '#ffb3bb', '1f']);
+    if (this.mode?.k === 'target') for (const e of this.ents.values()) if (e.t !== this.team) hi.push([e.c, e.r, '#ff8a5c', '55']);
+    if (sel && sel.u !== 'bridge') hi.push([sel.c, sel.r, '#ffe08a', '66']);
+    B.drawGround(t, this.next ? [] : this.st.marks, hi);
+    const sk = this.shake ? Math.max(0, 1 - (now - this.shake.t0) / 400) : 0, flags = [this.m.bases[0]?.flag, this.m.bases[1]?.flag || this.m.players.find((p) => p.team === 1)?.flag];
+    const far = B.tall ? 1 - this.team : 0; for (const k of [far, 1 - far]) B.drawBase(k, this.hpNow?.[k] != null ? { ...this.st.bases[k], hp: this.hpNow[k] } : this.st.bases[k], this.m.bases[k] && { ...this.m.bases[k] }, this.shake?.team === k ? sk : 0, t);
+    const list = [...this.ents.values()].sort((a, b) => a.y - b.y); for (const e of list) if (e.u === 'bridge') B.drawBridge(e, flags[e.t], t);
+    if (sel?.st === 'target' && sel.tg?.id) { const o = this.ents.get(sel.tg.id); if (o) { g.strokeStyle = '#ff8a5c'; g.lineWidth = 3; g.setLineDash([8, 6]); g.lineDashOffset = -t * 30; g.beginPath(); g.moveTo(sel.x, sel.y); g.lineTo(o.x, o.y); g.stroke(); g.setLineDash([]); } }
+    for (const e of list) if (e.u !== 'bridge') B.drawEnt(e, t, { selected: e.id === this.sel, flag: flags[e.t] });
+    for (const e of list) B.drawBar(e);
+    this.shots = this.shots.filter((p) => now - p.t0 < 270); for (const p of this.shots) drawShot(g, p, Math.min(1, (now - p.t0) / 260), S);
+    this.fx = this.fx.filter((f) => now - f.t0 < 480); for (const f of this.fx) { const q = (now - f.t0) / 480; if (q < 0) continue; const c = { fire: '255,140,50', ice: '170,230,255', soul: '200,150,255', void: '200,70,180', mud: '150,120,60', quake: '220,190,130' }[f.kind] || '255,200,120', G = g.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r * (0.4 + q * 0.6)); G.addColorStop(0, `rgba(255,255,240,${1 - q})`); G.addColorStop(0.35, `rgba(${c},${0.85 * (1 - q)})`); G.addColorStop(1, `rgba(${c},0)`); g.fillStyle = G; g.beginPath(); g.arc(f.x, f.y, f.r, 0, 7); g.fill(); g.strokeStyle = `rgba(${c},${1 - q})`; g.lineWidth = 4 * (1 - q); g.beginPath(); g.ellipse(f.x, f.y, f.r * q, f.r * q * 0.6, 0, 0, 7); g.stroke(); }
+    B.drawWeather(t);
+    this.pops = this.pops.filter((p) => now - p.t0 < 950); g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'; for (const p of this.pops) { const q = (now - p.t0) / 950; g.globalAlpha = q > 0.7 ? (1 - q) / 0.3 : 1; g.font = `800 ${Math.round(Math.max(17, S * 0.27) * p.big * (q < 0.12 ? 0.7 + q * 4 : 1.180))}px Grenze,Georgia,serif`; g.strokeStyle = '#14101a'; g.lineWidth = 5; const y = Math.max(16, p.y - q * S * 0.5); g.strokeText(p.text, p.x, y); g.fillStyle = p.color; g.fillText(p.text, p.x, y); } g.globalAlpha = 1;
+    const left = Math.max(0, Math.ceil((this.until - now) / 1000)), ck = $('#bt-clock', this.el), txt = this.phase.phase === 'plan' ? `${left}s` : ''; if (ck.textContent !== txt) { ck.textContent = txt; ck.classList.toggle('low', left <= 8); if (this.mine && left <= 5 && left > 0) sfx('tick'); }
+  }
+  who(c, r) { for (const e of this.ents.values()) if (!e.dying && e.u !== 'bridge' && e.c === c && e.r === r) return e; return null; }
+
+  /* ----------------------------------------------------------------- HUD */
+  hud() {
+    const p = this.phase, me = this.mine; $('#bt-phase').textContent = p.phase === 'resolve' ? 'Clash!' : p.phase === 'countdown' ? 'Get ready' : me ? 'Your turn' : p.team === this.team ? 'Waiting for ally' : "Opponent's turn"; $('#bt-round').textContent = p.round ? `Round ${p.round} of ${this.st.max}${p.round >= D.DRUMS_FROM ? `, drums +${Math.round((D.drums(p.round) - 1) * 100)}%` : ''}` : '';
+    this.el.classList.toggle('my-turn', me); $('#bt-end').disabled = !me; this.st.bases.forEach((b, t) => b && this.baseHp(t, b.hp)); const b = this.st.ents.find((e) => e.boss); if (b) { this.bossHp(b); $('#bt-ph').textContent = `Phase ${this.st.phase}`; }
+  }
+  setBar(k, hp, max) { const e = $(`[data-hp="${k}"]`, this.el); if (!e) return; $('i', e).style.transform = `scaleX(${Math.max(0, hp / max)})`; $('span', e).textContent = `${num(hp)} / ${num(max)}`; }
+  baseHp(t, hp) { (this.hpNow ||= [])[t] = hp; const b = this.st.bases[t]; if (b) this.setBar(t, hp, b.max); }
+  bossHp(e) { this.setBar('boss', e.hp, e.max); }
+  cards() {
+    const y = this.you, me = this.mine; $('#bt-cp').innerHTML = `${icon('energy')}<b>${y.cp}</b><small>Command</small>`;
+    // A big deck is dealt a few cards at a time: the arrows, a swipe, or the mouse wheel bring up the rest.
+    const deck = this.m.deck, n = this.handSize, more = deck.length > n; this.hand = more ? Math.max(0, Math.min(this.hand, deck.length - n)) : 0; const page = (d, t) => `<button class="hpage" data-page="${d}" aria-label="${t} cards"><b>${d < 0 ? '‹' : '›'}</b></button>`;
+    $('#bt-cards').classList.toggle('paged', more);
+    $('#bt-cards').innerHTML = (more ? page(-1, 'Previous') : '') + deck.slice(this.hand, this.hand + n).map((id) => { const u = D.UNITS[id], used = y.used.includes(id), left = y.left?.[id], gone = left === 0 && !used, poor = y.cp < u.cost || gone; return `<button class="hcard ${this.mode?.id === id ? 'sel' : ''} ${used || poor ? 'poor' : ''}" style="--r:${D.RARITIES[u.rarity].color}" data-unit-card="${id}" ${me && !used && !poor ? '' : 'disabled'} title="${esc(u.name)}, ${u.role}"><span class="cost">${u.cost}</span><canvas class="pt" data-unit="${id}" ${this.skins[id] ? `data-skin="${this.skins[id]}"` : ''}></canvas><span class="hn">${used ? 'Deployed' : gone ? 'None free' : esc(u.name)}</span>${left != null && left < 10 ? `<span class="hleft" title="Free soldiers you can still send">×${left}</span>` : ''}</button>`; }).join('') + (more ? `${page(1, 'Next')}<small class="hpos">${this.hand + 1}–${this.hand + n} of ${deck.length}</small>` : '');
+    // The fort decides which plans are known. Four fit at a time, and a button turns to the rest.
+    const full = y.slotsUsed >= y.slots, kinds = D.structuresAt(this.m.fort || 1), many = kinds.length > 4; this.plans = (this.plans || 0) % Math.ceil(kinds.length / 4); const from = this.plans * 4; $('#bt-crafts').classList.toggle('many', many);
+    $('#bt-crafts').innerHTML = `<small>Craft ${y.slotsUsed}/${y.slots}</small>` + kinds.slice(from, from + 4).map((k) => { const s = D.STRUCTURES[k]; const ok = Object.entries(s.cost).every(([m, n]) => this.mats[m] >= n); return `<button class="ccard ${this.mode?.id === k ? 'sel' : ''}" data-craft="${k}" ${me && ok && !full ? '' : 'disabled'} title="${esc(s.desc)}"><img src="/assets/structs/${k}.png" alt=""><b>${s.short || s.name.split(' ').at(-1)}</b><span>${Object.entries(s.cost).map(([m, n]) => price(m, n, this.mats[m])).join('')}</span></button>`; }).join('') + (many ? `<button class="cpage" data-plans="1" aria-label="More structures">${this.plans + 1}/${Math.ceil(kinds.length / 4)}<b>›</b></button>` : '');
+    hydrate(this.el); this.orders();
+  }
+  get handSize() { return this.m.deck.length <= D.DECK_SIZE ? D.DECK_SIZE : innerWidth >= 1280 ? 6 : 5; }
+  /** Turn to the next few cards. Past either end the hand comes round again. */
+  turnHand(d, step = this.handSize) { const end = this.m.deck.length - this.handSize; if (end <= 0) return; this.hand = d > 0 ? (this.hand >= end ? 0 : Math.min(end, this.hand + step)) : this.hand <= 0 ? end : Math.max(0, this.hand - step); this.cards(); }
+  /** The perk line under a selected soldier. Counts are shown only for your own soldiers. */
+  perkLine(e) {
+    const P = e.k === 'u' && D.PERKS[e.u], mine = e.s === this.m.seat && e.t === this.team && !e.from && this.m.perks?.[e.u]; if (!P || !this.m.perks) return '';
+    const tier = e.pk ?? -1, off = tier < 0, why = !off ? D.perkText(e.u, tier) : e.from ? 'Reinforcements fight without their perk' : mine ? D.unlockPerkText(e.u) : 'This soldier\'s perk is locked';
+    return `<div class="ordp ${off ? 'off' : ''}"><div class="ordph"><b>${off ? icon('lock') : ''}${esc(P.name)}</b><span class="tag ${off ? '' : 'ok'}">${tierName(tier)}</span></div><small>${esc(why)}</small>${mine ? `<div class="ordpb">${perkBar(mine)}<small>${perkCount(mine)}${mine.need ? ` for ${off ? 'perk' : `Tier ${tier + 1}`}` : ''}</small></div>` : ''}</div>`;
+  }
+  orders() {
+    const o = $('#bt-orders', this.el), e = this.sel && this.ents.get(this.sel), tip = $('#bt-tip', this.el); tip.textContent = this.mode?.k === 'unit' ? 'Tap a blue tile to deploy' : this.mode?.k === 'craft' ? D.STRUCTURES[this.mode.id].desc : this.mode?.k === 'target' ? 'Tap an enemy, or choose a role below' : this.mine && !this.ents.size ? 'Pick a soldier, then a tile on your side' : '';
+    if (!e) { o.innerHTML = ''; return; }
+    const ours = e.s === this.m.seat && e.t === this.team, name = e.boss ? this.boss.name : e.k === 's' ? D.STRUCTURES[e.u].name : D.UNITS[e.u].name, stats = `${num(e.hp)} / ${num(e.max)} HP${e.atk ? `, ${num(e.atk)} damage` : ''}${e.k === 'u' ? `, move ${e.mv}, range ${e.rng}` : ''}`;
+    const tgtLbl = e.st === 'target' && e.tg ? (e.tg.role ? ` · Target: ${e.tg.role}` : (() => { const tx = this.ents.get(e.tg.id); return tx ? ` · Target: ${esc(tx.boss ? this.boss.name : (D.UNITS[tx.u]?.name || D.STRUCTURES[tx.u]?.name || 'Enemy'))}` : ''; })()) : ''; o.innerHTML = `<div class="ord"><div class="ordn"><b>${esc(name)}</b><small>${stats}${tgtLbl}${e.from ? `, sent by ${esc(e.from)}` : ''}</small></div>${this.perkLine(e)}${ours && e.k === 'u' ? (this.mode?.k === 'target' ? ROLES.map((r) => `<button class="btn sm" data-role="${r}">${r}</button>`).join('') + '<button class="btn sm" data-back="1">Back</button>' : Object.entries(D.STRATEGIES).map(([k, s]) => `<button class="btn sm strat ${e.st === k ? 'on' : ''}" data-strat="${k}" title="${s.desc}" ${this.mine ? '' : 'disabled'}>${icon(s.icon)}${s.name}</button>`).join('')) : ''}${ours && e.fr && this.mine ? `<button class="btn sm" data-recall="1">${icon('undo')}Take back</button>` : ''}<button class="btn sm" data-desel="1" aria-label="Close">${icon('close')}</button></div>`;
+  }
+  async send(a, p) { try { await act(a, p); return true; } catch (e) { toast(e.message, 'bad'); return false; } }
+  place(t) { const M = this.mode; if (!t || !M) return; if (M.k === 'unit') { this.mode = null; this.send('deploy', { unit: M.id, c: t[0], r: t[1] }); } else if (M.k === 'craft') { this.mode = null; this.send('craft', { kind: M.id, c: t[0], r: t[1] }).then((ok) => ok && sfx('build')); } this.cards(); }
+  tap(t) {
+    if (!t) { this.sel = null; this.mode = null; return this.cards(); }
+    const e = this.who(...t) || (D.isRiver(t[0]) && [...this.ents.values()].find((x) => x.u === 'bridge' && x.r === t[1]));
+    if (this.mode?.k === 'target') { if (e && e.t !== this.team) { const id = this.sel; this.mode = null; this.send('strategy', { id, strat: 'target', target: { id: e.id } }); sfx('card'); } return this.cards(); }
+    if (this.mode) return this.place(t);
+    this.sel = e ? e.id : null; if (e) sfx('click'); this.cards();
+  }
+  bind() {
+    const s = (this.ac = new AbortController()).signal, at = (e) => { const r = this.cv.getBoundingClientRect(); return this.board.tile(e.clientX - r.left, e.clientY - r.top); }; let drag = null;
+    this.cv.addEventListener('pointerup', (e) => { if (!drag) this.tap(at(e)); }, { signal: s }); this.cv.addEventListener('pointermove', (e) => { this.hover = at(e); }, { signal: s }); this.cv.addEventListener('pointerleave', () => { this.hover = null; }, { signal: s });
+    this.el.addEventListener('pointerdown', (e) => { const c = e.target.closest('[data-unit-card],[data-craft]'); if (!c || c.disabled) return; c.releasePointerCapture?.(e.pointerId); drag = { k: c.dataset.craft ? 'craft' : 'unit', id: c.dataset.unitCard || c.dataset.craft, x: e.clientX, y: e.clientY, was: this.mode?.id }; }, { signal: s });
+    addEventListener('pointermove', (e) => { if (!drag) return; if (!drag.on && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 12) { drag.on = true; this.mode = { k: drag.k, id: drag.id }; this.orders(); } if (drag.on) this.hover = at(e); }, { signal: s });
+    addEventListener('pointerup', (e) => { const d = drag; drag = null; if (!d) return; if (d.on) { const t = at(e); if (t) this.place(t); else { this.mode = null; const dx = e.clientX - d.x; if (d.k === 'unit' && Math.abs(dx) > 40 && e.target.closest?.('.bt-hand')) this.turnHand(dx < 0 ? 1 : -1); else this.cards(); } this.hover = null; } else { this.mode = d.was === d.id ? null : { k: d.k, id: d.id }; this.sel = null; sfx('card'); this.cards(); } }, { signal: s });
+    addEventListener('pointercancel', () => { drag = null; }, { signal: s });
+    let spun = 0; $('#bt-cards', this.el).addEventListener('wheel', (e) => { e.preventDefault(); const v = e.deltaY || e.deltaX; if (Math.abs(v) < 4 || e.timeStamp - spun < 120) return; spun = e.timeStamp; this.turnHand(v, 1); }, { signal: s, passive: false }); addEventListener('resize', () => this.cards(), { signal: s });
+    this.el.addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b || b.disabled) return;
+      if (b.dataset.page) { sfx('click'); return this.turnHand(+b.dataset.page); }
+      if (b.dataset.plans) { sfx('click'); this.plans++; return this.cards(); }
+      if (b.id === 'bt-end') { sfx('horn'); this.mode = null; this.send('end_turn'); } else if (b.classList.contains('bt-quit')) this.leave();
+      else if (b.dataset.back) { this.mode = null; this.orders(); } else if (b.dataset.strat) { if (b.dataset.strat === 'target') { this.mode = { k: 'target' }; this.orders(); } else { const id = this.sel, st = b.dataset.strat; const u = this.ents.get(id); if (u) { u.st = st; u.tg = null; this.orders(); } this.send('strategy', { id, strat: st }); sfx('card'); } } else if (b.dataset.role) { const id = this.sel, role = b.dataset.role; this.mode = null; const u = this.ents.get(id); if (u) { u.st = 'target'; u.tg = { role }; this.orders(); } this.send('strategy', { id, strat: 'target', target: { role } }); sfx('card'); } else if (b.dataset.recall) this.send('recall', { id: this.sel }); else if (b.dataset.desel) { this.sel = null; this.mode = null; this.cards(); }
+      else if (b.dataset.unitCard && e.detail === 0) { this.mode = { k: 'unit', id: b.dataset.unitCard }; this.cards(); } else if (b.dataset.craft && e.detail === 0) { this.mode = { k: 'craft', id: b.dataset.craft }; this.cards(); } // keyboard
+    }, { signal: s });
+  }
+}

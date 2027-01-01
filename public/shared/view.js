@@ -21,7 +21,7 @@ export function facingToView(fx = 0, fy = 0) {
 /** Return the asset URL for a given view ('front' | 'side' | 'back'). */
 
 /** Characters that currently have real painted _side.png and _back.png sprites on disk (prevents 404 requests). */
-export const MULTI_VIEWS = new Set(["units/cinderdrake","units/dawnchanter","units/duskblade","units/emberacolyte","units/gatewarden","units/harpooner","units/hexweaver","units/ironbriar","units/kestrel","units/logtrundler","units/mossmender","units/pikeline","units/reedbow","units/seraphine","units/sunlance","units/thistle","units/vowblade","monsters/thornbeast"]);
+export const MULTI_VIEWS = new Set(["units/ballista","units/bogmaw","units/candlecap","units/chorister","units/cinderdrake","units/crownless","units/dawnchanter","units/ditchgoblin","units/drummer","units/duskblade","units/emberacolyte","units/fenwatch","units/galewright","units/gatewarden","units/harpooner","units/harrower","units/hedgespear","units/hedgewitch","units/hexweaver","units/houndmaster","units/ironbriar","units/kestrel","units/lantern","units/logtrundler","units/mossmender","units/outrider","units/pikeline","units/quiltcoat","units/reedbow","units/rimewing","units/rubblecart","units/seraphine","units/slagforge","units/slinger","units/sunlance","units/thistle","units/tollkeeper","units/vowblade","units/worldroot","units/wyrmling","monsters/thornbeast"]);
 
 /** Check whether a front asset URL like '/assets/units/vowblade.png' has real side/back sprites. */
 export function hasMultiView(frontSrc) {

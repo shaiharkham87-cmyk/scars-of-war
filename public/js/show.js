@@ -18,7 +18,7 @@ export function paintTown(box, p, weather) {
   const centre = () => { const m = pan.scrollWidth - pan.clientWidth; if (m > 4) pan.scrollLeft = townAt ?? Math.max(0, Math.min(m, (T.pins.keep[0] * 0.65 + T.pins.barracks[0] * 0.35) / 1280 * pan.scrollWidth - pan.clientWidth / 2)); }; centre(); pan.addEventListener('scroll', () => { if (pan.isConnected && pan.scrollWidth > pan.clientWidth + 4) townAt = pan.scrollLeft; }, { passive: true });
   let done = '', last = 0;
   const ground = () => { // the painting itself, repainted only when its size or pictures change
-    const art = { tier, castle: p.castle, ruin: f.base.destroyed }, key = [still.clientWidth, still.clientHeight].join(); if (key === done || !img(src).ok) return;
+    const art = { tier, lvl: f.base.lvl, fort: f.base.fort, castle: p.castle, ruin: f.base.destroyed }, key = [still.clientWidth, still.clientHeight, tier, f.base.lvl, p.castle, f.base.destroyed].join(); if (key === done || !img(src).ok) return;
     const [g, w] = fit(still); if (drawTownArt(g, art, 0, 0, w)) done = key;
   };
   const draw = (ts) => {
@@ -26,7 +26,7 @@ export function paintTown(box, p, weather) {
     g.save(); g.scale(k, k); g.globalCompositeOperation = 'lighter'; const [kx, ky] = T.pins.keep, r = 330; g.globalAlpha = 0.13 + Math.sin(t * 0.9) * 0.035; g.drawImage(puff('255,190,96'), kx - r, ky - r * 0.5, r * 2, r * 2); for (const [x, y] of T.fires) { const q = 46 + Math.sin(t * 7 + x) * 5; g.globalAlpha = 0.5 + Math.sin(t * 11) * 0.08; g.drawImage(puff('255,140,50'), x - q, y - q, q * 2, q * 2); } g.restore();
     g.save(); g.scale(k, k); for (const [x, y, s] of T.smoke) smoke(g, x, y, 22 * s, t + x, { a: 0.24 * Math.min(1, s + 0.3) });
     for (const [x, y, s] of T.poles) waveFlag(g, f, x, y, s, t + x * 0.01);
-    if (hurt) drawTownScars(g, tier, hurt, t); // each broken section of the fort shows it
+    if (hurt) drawTownScars(g, tier, hurt, t, f.base); // each broken section of the fort shows it
     const [tx, ty, tw, th, size] = T.troops, rows = Math.ceil(troops.length / 7); troops.forEach((id, i) => { const row = Math.floor(i / 7), m = Math.min(7, troops.length - row * 7), x = tx + tw / 2 + ((i % 7) - (m - 1) / 2) * (tw / 7), y = ty + (rows > 1 ? (row / (rows - 1)) * th : th / 2), s = size * look(id).scale; g.globalAlpha = 0.6; g.drawImage(puff('10,8,6'), x - s * 0.34, y - s * 0.1, s * 0.68, s * 0.2); g.globalAlpha = 1; drawUnit(g, id, x, y - Math.abs(Math.sin(t * 2 + i * 1.3)) * 1.6, s, { t: t + i * 0.13, skin: p.equip[id] }); });
     g.restore(); sky.draw(g, w, h, t);
   };

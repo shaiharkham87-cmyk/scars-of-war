@@ -45,7 +45,7 @@ function screen() {
     wm.sel = S.tile; if (S.map) wm.set(S.map, S.p.flag.id, allyIds(), S.p.flag.bordering || []); arrive(); showTile(); if (location.search.includes('debug')) window.__map = wm;
   }
   if (S.tab === 'spin') drawWheel($('#wheel'));
-  if (S.tab === 'territories' && $('#outpost')) { const t = L.find(S, S.land), b = S.p.flag.base; paintOutpost($('#outpost'), t, { flag: S.p.flag, castle: S.p.castle, skins: S.p.equip, tier: t.home ? b.tier : 0, ruin: t.home && b.destroyed, scars: t.home && D.scars(b, b.max) }, () => L.fullness(S, L.find(S, t.k) || t)); }
+  if (S.tab === 'territories' && $('#outpost')) { const t = L.find(S, S.land), b = S.p.flag.base; paintOutpost($('#outpost'), t, { flag: S.p.flag, castle: S.p.castle, skins: S.p.equip, tier: t.home ? b.tier : 0, fortLevel: t.home ? D.fortLevel(b) : undefined, ruin: t.home && b.destroyed, scars: t.home && D.scars(b, b.max) }, () => L.fullness(S, L.find(S, t.k) || t)); }
 }
 const allyIds = () => (S.p.allies || []).map((a) => a.id);
 /** Finish a Visit once the map is ready: centre on the capital and open its card. */

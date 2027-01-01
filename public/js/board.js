@@ -1,7 +1,7 @@
 // The tactical battlefield: layout, painted ground, weather, and unit/effect drawing. No rules live here.
 import * as D from '../shared/data.js';
 import { drawUnit, look, img, relief, facingToView, stepTurn } from './art.js';
-import { drawKeep, waveFlag, puff, woundAt, Collapse, KEEP } from './bases.js';
+import { drawKeep, waveFlag, puff, woundAt, Collapse, keepFrame } from './bases.js';
 import { COLLAPSE } from './anim.js';
 import { Sky } from './weather.js';
 
@@ -99,16 +99,16 @@ export class Board {
     const L = Math.min(w, h) * 0.24; g.globalAlpha = 0.75 + Math.sin(t * 4) * 0.25; g.lineWidth = 2.8; g.lineJoin = 'round'; g.beginPath(); for (const [px, py, sx, sy] of [[a, b, 1, 1], [a + w, b, -1, 1], [a, b + h, 1, -1], [a + w, b + h, -1, -1]]) { g.moveTo(px + sx * L, py); g.lineTo(px + sx * 3, py); g.quadraticCurveTo(px, py, px, py + sy * 3); g.lineTo(px, py + sy * L); } g.stroke(); g.globalAlpha = 1;
   }
   /** How a fort is drawn: whose colours, and whether it lies in ruins. */
-  keepOf(b, info) { const ruin = b.ruin || info.den; return { tier: b.tier, castle: info.castle, flag: info.flag, ruin, scars: ruin ? (b.scars || []).map((f) => 0.4 + f * 0.6) : b.scars }; }
+  keepOf(b, info) { const ruin = b.ruin || info.den; return { tier: b.tier, lvl: info.lvl ?? b.lvl, fortLevel: info.fortLevel, castle: info.castle, flag: info.flag, ruin, scars: ruin ? (b.scars || []).map((f) => 0.4 + f * 0.6) : b.scars }; }
   /** Where a section of a fort stands on screen. */
-  partPos(team, part, i = 0) { const q = this.stand?.[team], k = D.PART_KEYS.indexOf(part); if (!q?.tier || k < 0) { const [x, y] = this.basePos(team); return [x, y - this.baseSize() * 0.3]; } const [u, v] = woundAt(q.tier, k, i); return [q.x + (q.flip ? -1 : 1) * (u - 0.5) * q.w, q.y - q.h + v * q.h]; }
+  partPos(team, part, i = 0) { const q = this.stand?.[team], k = D.PART_KEYS.indexOf(part); if (!q?.tier || k < 0) { const [x, y] = this.basePos(team); return [x, y - this.baseSize() * 0.3]; } const [u, v] = woundAt(q, k, i); return [q.x + (q.flip ? -1 : 1) * (u - 0.5) * q.w, q.y - q.h + v * q.h]; }
   /** Bring a fort down. It falls for COLLAPSE ms from `now` and stays down. */
   collapse(team, b, info, now, calm) { (this.falls ||= [])[team] ||= new Collapse(this.keepOf(b, info), now, COLLAPSE, { flip: team !== this.team && !this.tall, calm }); }
   /** hit: { t0, x, y, hard } while the fort still shudders from a blow that came along (x, y). */
   drawBase(team, b, info, hit = null, now = 0) {
-    if (!b || !info) return; const t = now / 1000, k = hit ? 1 - (now - hit.t0) / 520 : 0, shake = k > 0 && k <= 1 ? k * k * hit.hard : 0, g = this.g, ally = team === this.team, color = ally ? TEAM.ally : TEAM.foe, [bx, y] = this.basePos(team), s = this.baseSize(), box = KEEP[b.tier].box, x = bx, w = Math.min(s * (this.tall ? (ally ? 0.84 : 0.64) : 0.9) * (box[2] / box[3]), this.tall ? this.w * 0.42 : this.cw * 2.3), f = Math.max(0, b.hp / b.max), wide = this.tall;
+    if (!b || !info) return; const t = now / 1000, k = hit ? 1 - (now - hit.t0) / 520 : 0, shake = k > 0 && k <= 1 ? k * k * hit.hard : 0, g = this.g, ally = team === this.team, color = ally ? TEAM.ally : TEAM.foe, [bx, y] = this.basePos(team), s = this.baseSize(), box = keepFrame({ tier: b.tier, lvl: info.lvl ?? b.lvl }).box, x = bx, w = Math.min(s * (this.tall ? (ally ? 0.84 : 0.64) : 0.9) * (box[2] / box[3]), this.tall ? this.w * 0.42 : this.cw * 2.3), f = Math.max(0, b.hp / b.max), wide = this.tall;
     g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.3; g.translate(x, y - s * 0.12); g.scale(1, 0.42); g.drawImage(puff(ally ? '70,140,255' : '255,70,90'), -w * 0.66, -w * 0.66, w * 1.32, w * 1.32); g.restore();
-    const flip = !ally && !wide, st = ((this.stand ||= [{}, {}])[team]), fall = this.falls?.[team]; st.x = x; st.y = y; st.w = w; st.h = (w * box[3]) / box[2]; st.flip = flip; st.tier = b.tier;
+    const flip = !ally && !wide, st = ((this.stand ||= [{}, {}])[team]), fall = this.falls?.[team]; st.x = x; st.y = y; st.w = w; st.h = (w * box[3]) / box[2]; st.flip = flip; st.tier = b.tier; st.lvl = info.lvl ?? b.lvl;
     g.save(); g.translate(x, y); if (shake) { g.translate((hit.x * 7 + Math.sin(now * 0.085) * 4) * shake, 0); g.rotate((hit.x * 0.018 + Math.sin(now * 0.06) * 0.012) * shake); g.scale(1 + 0.035 * shake, 1 - 0.05 * shake); } // knocked back, squashed, and ringing
     if (fall) fall.draw(g, 0, 0, w, now); else drawKeep(g, this.keepOf(b, info), 0, 0, w, { t, flip, depth: true, flagW: Math.max(this.tall ? 22 : 26, w * 0.2) }); g.restore();
     const W = Math.max(84, w * 0.72), H = Math.max(13, this.ch * 0.17), L = x - W / 2, Y = y + 2; g.beginPath(); g.roundRect(L - 3, Y - 3, W + 6, H + 6, 6); g.fillStyle = '#0b0d15'; g.fill(); const R = g.createLinearGradient(0, Y - 3, 0, Y + H + 3); R.addColorStop(0, '#ffe3a0'); R.addColorStop(1, '#8a5a1a'); g.strokeStyle = R; g.lineWidth = 1.6; g.stroke();

@@ -277,3 +277,5 @@ b, strong, .price, .timer { font-variant-numeric: tabular-nums; }
 .dturn .tbtn { width: 26px; height: 26px; border-radius: 50%; border: 0; background: rgba(255, 255, 255, 0.12); color: #ffe6a8; font-size: 0.75rem; font-weight: 700; cursor: pointer; display: grid; place-items: center; padding: 0; }
 .dturn .tbtn:hover { background: rgba(255, 224, 150, 0.28); }
 .dturn .tlbl { min-width: 40px; text-align: center; font: 700 0.78rem var(--serif); color: #fff4d6; letter-spacing: 0.02em; user-select: none; }
+
+.fera { margin-top: 18px; } .fera h3 { margin: 0 0 8px; font: 700 1.25rem/1.2 var(--serif); color: var(--gold2); }

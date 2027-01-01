@@ -1,7 +1,7 @@
 // Small DOM toolkit: icons, cards, toasts, modals, portraits.
 import * as D from '../shared/data.js';
 import { drawPortrait, onArt, TURN_ANGLES, stepTurn } from './art.js';
-import { drawKeep, drawTown, KEEP } from './bases.js';
+import { drawKeep, drawTown, keepFrame } from './bases.js';
 import { $, $$, esc, num, calm } from './dom.js';
 import { icon } from './icons.js';
 import { sfx } from './audio.js';
@@ -13,8 +13,8 @@ export const price = (cur, n, have) => `<span class="price ${have != null && hav
 export const rewardChips = (r) => Object.entries(r || {}).filter(([, v]) => v).map(([k, v]) => k === 'unit' ? `<span class="chip chip-unit">${icon('star')}${esc(D.UNITS[v].name)}</span>` : CUR[k] ? `<span class="chip">${icon(k)}${num(v)}<i>${CUR[k]}</i></span>` : '').join('');
 export const portrait = (id, skin, cls = '') => `<canvas class="pt ${cls}" data-unit="${id}" ${skin ? `data-skin="${skin}"` : ''}></canvas>`;
 /** A painted stronghold at any tier, wearing any castle skin and flying its flag. */
-export const basePic = (tier, { castle, flag, ruin, scars, cls = '' } = {}) => `<span class="bpic ${cls}"><canvas class="pt ${cls.includes('live') ? 'live' : ''}" role="img" aria-label="${ruin ? 'Ruined ' : ''}${D.TIERS[tier].name}" data-base="${esc(JSON.stringify({ tier, castle, ruin: !!ruin, scars: scars || undefined, flag: flag && { id: flag.id, v: flag.v, c1: flag.c1, c2: flag.c2, p: flag.p, e: flag.e } }))}"></canvas></span>`;
-export const castlePic = (id, cls = '') => basePic(3, { castle: id, cls });
+export const basePic = (tier, { castle, flag, ruin, scars, cls = '', level } = {}) => `<span class="bpic ${cls}"><canvas class="pt ${cls.includes('live') ? 'live' : ''}" role="img" aria-label="${ruin ? 'Ruined ' : ''}${D.TIERS[tier].name}" data-base="${esc(JSON.stringify({ tier, fortLevel: level || undefined, castle, ruin: !!ruin, scars: scars || undefined, flag: flag && { id: flag.id, v: flag.v, c1: flag.c1, c2: flag.c2, p: flag.p, e: flag.e } }))}"></canvas></span>`;
+export const castlePic = (id, cls = '') => basePic(3, { castle: id, cls, level: 3 });
 export const costChips = (cost, p) => Object.entries(cost).filter(([, n]) => n > 0).map(([k, n]) => price(k, n, k === 'gold' ? p.gold : k === 'gems' ? p.gems : k === 'shards' ? p.shards : p.mats[k])).join('');
 export const emblem = (e, color) => `<span class="emblem" style="--c:${esc(color)}">${icon(D.EMBLEMS.includes(e) ? e : 'tower')}</span>`;
 
@@ -49,7 +49,7 @@ export function hydrate(root = document) {
       const w = cv.clientWidth || 72, h = cv.clientHeight || 72, d = Math.min(2, devicePixelRatio || 1);
       if (cv.width !== Math.round(w * d) || cv.height !== Math.round(h * d)) { cv.width = Math.round(w * d); cv.height = Math.round(h * d); }
       const g = cv.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h);
-      if (cv.dataset.base) { const b = JSON.parse(cv.dataset.base), [, , bw, bh] = KEEP[b.tier].box, pw = Math.min(w * 0.98, (h * (b.flag ? 0.76 : 0.86) * bw) / bh); drawKeep(g, b, w / 2, h / 2 + (pw * bh) / bw / 2 + h * (b.flag ? 0.1 : 0.05), pw, { t, flagW: pw * 0.17 }); }
+      if (cv.dataset.base) { const b = JSON.parse(cv.dataset.base), [, , bw, bh] = keepFrame(b).box, pw = Math.min(w * 0.98, (h * (b.flag ? 0.76 : 0.86) * bw) / bh); drawKeep(g, b, w / 2, h / 2 + (pw * bh) / bw / 2 + h * (b.flag ? 0.1 : 0.05), pw, { t, flagW: pw * 0.17 }); }
       if (cv.dataset.town) drawTown(g, JSON.parse(cv.dataset.town), w, h, t);
       if (cv.dataset.unit) {
         const idx = cv.dataset.turn != null ? (((+cv.dataset.turn % TURN_ANGLES.length) + TURN_ANGLES.length) % TURN_ANGLES.length) : 0;

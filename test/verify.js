@@ -15,6 +15,7 @@ import { Tactics, BOSS } from '../server/tactics.js';
 import { makeAI, makeHorde, plan, playOut } from '../server/tacai.js';
 import * as A from '../public/js/anim.js';
 import { facingToView, viewSrc, hasMultiView, MULTI_VIEWS, stepTurn } from '../public/shared/view.js';
+import { FORT_DESIGNS, fortDesign } from '../public/shared/forts.js';
 import { seedDB } from './seed.js';
 import { censor, nameBlocked, loadWords } from '../server/db.js';
 
@@ -933,11 +934,43 @@ const multiview = async () => {
   });
 };
 
+const fortDesigns = async () => {
+  await check('23. Fifty forts: every level has its own named design, art, and icon', async () => {
+    const designs = FORT_DESIGNS.slice(1);
+    assert.equal(designs.length, 50, '50 fort designs');
+    assert.equal(new Set(designs.map((d) => d.name)).size, 50, 'fort names are unique');
+    const eras = [];
+    let prevW = 0;
+    for (let level = 1; level <= 50; level++) {
+      const d = fortDesign(level);
+      assert.equal(d.level, level, 'level maps to its own fort');
+      assert.equal(D.stageOf(level), Math.ceil(level / 5), 'era stays the old stage');
+      assert.equal(d.era, D.TIERS[D.stageOf(level)].name.replace('Wooden Palisade Fort', 'Wooden Palisade'), 'era name matches the stage grouping');
+      if (!eras.length || eras[eras.length - 1] !== d.era) eras.push(d.era);
+      const file = path.join(ROOT, 'public/assets/forts', d.file);
+      const icon = path.join(ROOT, 'public/assets/forts', d.icon);
+      assert.ok(fs.existsSync(file), d.file + ' exists');
+      assert.ok(fs.existsSync(icon), d.icon + ' exists');
+      const buf = fs.readFileSync(file);
+      assert.equal(buf.readUInt32BE(16), 860, d.file + ' width');
+      assert.equal(buf.readUInt32BE(20), 760, d.file + ' height');
+      const ib = fs.readFileSync(icon);
+      assert.equal(ib.readUInt32BE(16), 128, d.icon + ' width');
+      assert.equal(ib.readUInt32BE(20), 128, d.icon + ' height');
+      const w = d.box[2] - d.box[0];
+      assert.ok(w > prevW, 'fort ' + level + ' is wider than the one before');
+      prevW = w;
+    }
+    assert.equal(eras.length, 10, 'ten eras');
+    assert.equal(D.fort(7).cost.gold, D.fortCost(7).gold, 'costs stay tied to the level');
+  });
+};
+
 let code = 0;
 console.log('Scars Of War verification');
 // Every group has its own server and data folder, so they run side by side. Name some groups to run only those: node test/verify.js world setup
 const only = process.argv.slice(2);
-for (const r of await Promise.allSettled([content, setup, rules, war, engine, chess, battle, seasons, terrain, world, filter, chat, shop, stripe, saves, migrate, timing, allies, dev, slots, perks, forts, roster, territories, landwar, bordering, warlevels, hunt, moves, sections, sounds, facing, multiview].filter((f) => !only.length || only.includes(f.name)).map((f) => f()))) if (r.status === 'rejected') { code = 1; console.error('\nFAILED', r.reason.stack || r.reason); }
+for (const r of await Promise.allSettled([content, setup, rules, war, engine, chess, battle, seasons, terrain, world, filter, chat, shop, stripe, saves, migrate, timing, allies, dev, slots, perks, forts, roster, territories, landwar, bordering, warlevels, hunt, moves, sections, sounds, facing, multiview, fortDesigns].filter((f) => !only.length || only.includes(f.name)).map((f) => f()))) if (r.status === 'rejected') { code = 1; console.error('\nFAILED', r.reason.stack || r.reason); }
 const errs = procs.map((p) => p.log).join('').split('\n').filter((l) => /^\[(ws|room|http|db|queue|world)\]|Error/.test(l)); if (errs.length) { code = 1; console.error('\nServer errors:', errs.slice(0, 12).join('\n')); }
 for (const c of clients) c.ws?.terminate();
 await Promise.all(procs.map(halt)); fs.rmSync(TMP, { recursive: true, force: true });

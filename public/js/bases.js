@@ -1,6 +1,7 @@
-// Painted strongholds: cutouts of the ten fort stages, castle skins, damage, and the flags that fly above them.
+// Painted strongholds: one fort design per Fort Level, castle skins, damage, and the flags that fly above them.
 // Everything that shows a base (home, map, battle, menus) draws through here.
 import * as D from '../shared/data.js';
+import { fortDesign } from '../shared/forts.js';
 import { img, relief } from './art.js';
 import { flagSrc } from './flags.js';
 import { calm } from './dom.js';
@@ -29,7 +30,22 @@ export const TOWN = [null,
 ];
 
 /* ---------------------------------------------------------------- cutouts */
-export const keepSrc = (tier) => `/assets/bases/keep${tier}.webp`;
+/** Which of the 50 forts a drawing subject stands for. */
+export function artLevel(b) {
+  const n = (x) => Math.max(1, Math.min(D.MAX_FORT_LEVEL, Math.round(Number(x)) || 1));
+  if (!b) return 1;
+  if (b.fortLevel != null) return n(b.fortLevel);
+  if (b.lvl != null && b.tier != null) return n(D.fortLevel(b));
+  if (typeof b.fort === 'number') return n(b.fort);
+  if (b.tier != null) return n(D.firstLevel(b.tier));
+  return 1;
+}
+export const keepSrc = (b) => '/assets/forts/' + fortDesign(typeof b === 'object' ? artLevel(b) : b).file;
+export function keepFrame(b) {
+  const level = typeof b === 'object' ? artLevel(b) : Math.max(1, Math.min(50, Math.round(Number(b)) || 1));
+  const d = fortDesign(level), [x0, y0, x1] = d.box;
+  return { level, box: [0, 0, 860, 760], mast: [Math.round((x0 + x1) / 2), Math.max(0, y0 - 6)], design: d };
+}
 const cache = new Map();
 /** Recolour a picture for a castle skin, or char it when the base has fallen. Keeps the painting's light and detail. */
 function graded(src, castle, ruin) {
@@ -45,19 +61,27 @@ function graded(src, castle, ruin) {
   }
   return c;
 }
-export const keepArt = (tier, o = {}) => graded(keepSrc(tier), o.castle, o.ruin);
+export const keepArt = (b, o = {}) => graded(keepSrc(typeof b === 'object' ? { ...b, ...o } : { tier: b, ...o }), o.castle ?? (typeof b === 'object' ? b.castle : undefined), o.ruin ?? (typeof b === 'object' ? b.ruin : undefined));
 /** Paint the whole town of a stage at (x, y), `w` wide. Returns false until the pictures have loaded. */
 export function drawTownArt(g, b, x, y, w) {
-  const src = `/assets/bases/tier${b.tier}.webp`, pic = img(src), k = w / W, dressed = b.ruin || (b.castle && b.castle !== 'oathkeep'); if (!pic.ok) return false;
-  const cut = b.tier > 4; // these cutouts do not line up with the town, so the whole painting takes the colours
-  g.imageSmoothingQuality = 'high'; g.drawImage(dressed && cut ? graded(src, b.castle, b.ruin) : pic, x, y, w, H * k); if (!dressed || cut) return true;
-  const skin = keepArt(b.tier, b); if (!skin) return false; const [a, c, sw, sh] = KEEP[b.tier].box; g.drawImage(skin, x + a * k, y + c * k, sw * k, sh * k); return true;
+  const fort = keepArt(b, b);
+  if (!fort) return false;
+  const h = H * (w / W), k = w / W;
+  g.imageSmoothingQuality = 'high';
+  const sky = g.createLinearGradient(0, y, 0, y + h);
+  sky.addColorStop(0, '#8fb4d4'); sky.addColorStop(0.42, '#d7c49a'); sky.addColorStop(0.62, '#7d9a55'); sky.addColorStop(1, '#3e5a32');
+  g.fillStyle = sky; g.fillRect(x, y, w, h);
+  g.fillStyle = 'rgba(62, 84, 42, 0.55)'; g.beginPath(); g.ellipse(x + w * 0.5, y + h * 0.78, w * 0.42, h * 0.16, 0, 0, Math.PI * 2); g.fill();
+  const fw = w * 0.72, fh = fw * 760 / 860, fx = x + w * 0.5 - fw / 2, fy = y + h * 0.96 - fh;
+  g.drawImage(fort, fx, fy, fw, fh);
+  return true;
 }
+
 /** The town filling a w by h frame, centred on the keep, with its flags flying. */
 export function drawTown(g, b, w, h, t = 0) {
   const T = TOWN[b.tier], k = Math.max(w / W, h / H), x = Math.min(0, Math.max(w - W * k, w / 2 - T.pins.keep[0] * k)), y = Math.min(0, (h - H * k) * 0.3);
   if (!drawTownArt(g, b, x, y, W * k)) return; g.save(); g.translate(x, y); g.scale(k, k);
-  for (const [a, c, s] of T.smoke) smoke(g, a, c, 22 * s, t + a, { a: 0.24 * Math.min(1, s + 0.3) }); if (b.scars || b.ruin) drawTownScars(g, b.tier, b.scars || RUINED, t); if (b.flag) for (const [a, c, s] of T.poles) waveFlag(g, b.flag, a, c, s, t + a * 0.01); g.restore();
+  for (const [a, c, s] of T.smoke) smoke(g, a, c, 22 * s, t + a, { a: 0.24 * Math.min(1, s + 0.3) }); if (b.scars || b.ruin) drawTownScars(g, b.tier, b.scars || RUINED, t, b); if (b.flag) for (const [a, c, s] of T.poles) waveFlag(g, b.flag, a, c, s, t + a * 0.01); g.restore();
 }
 /** The same picture, halved as often as needed, so small castles stay clean instead of speckled. */
 export function sized(pic, key, px) {
@@ -114,7 +138,18 @@ const TOWN_WOUNDS = {
   9: [[[750, 500], [260, 390], [1000, 410]], [[456, 476], [680, 430]], [[670, 100], [810, 360]]], 10: [[[640, 530], [940, 580], [260, 430]], [[430, 516], [556, 530]], [[670, 120], [790, 180]]],
 };
 /** One wound point of a section, as fractions of the cutout's width across and of its height down. */
-export function woundAt(tier, part, i = 0) { const [, , bw, bh] = KEEP[tier].box, p = WOUNDS[tier][Math.max(0, part)][i]; return [p[0] / 100, (p[1] / 100) * (bw / bh)]; }
+export function woundAt(tier, part, i = 0) {
+  const frame = keepFrame(typeof tier === 'object' ? tier : { tier });
+  const [x0, y0, x1, y1] = frame.design.box, bw = 860, bh = 760;
+  const spots = [
+    [[0.22, 0.72], [0.78, 0.72], [0.50, 0.84]],
+    [[0.50, 0.62], [0.38, 0.58]],
+    [[0.50, 0.28], [0.50, 0.42]],
+  ];
+  const p = spots[Math.max(0, Math.min(2, part))][i] || spots[0][0];
+  const px = x0 + (x1 - x0) * p[0], py = y0 + (y1 - y0) * p[1];
+  return [px / bw, py / bh];
+}
 const townWound = (tier, part, i) => { if (TOWN_WOUNDS[tier]) return TOWN_WOUNDS[tier][part][i]; const [x, y, w] = KEEP[tier].box, p = WOUNDS[tier][part][i]; return [x + (p[0] / 100) * w, y + (p[1] / 100) * w]; };
 
 const dice = (n) => () => { n = (n * 16807) % 2147483647; return n / 2147483647; };
@@ -159,19 +194,23 @@ function drawScars(g, scars, at, s, t, lite = false, haze = '44,38,42') {
   g.globalAlpha = 1;
 }
 /** The wounds of a home town, drawn in the painting's own pixels. */
-export const drawTownScars = (g, tier, scars, t) => drawScars(g, scars, (p, i) => townWound(tier, p, i), tier > 1 ? 50 : 36, t, false, '96,86,86');
+export function drawTownScars(g, tier, scars, t, b) {
+  const subject = b || { tier };
+  const fw = W * 0.72, fh = fw * 760 / 860, fx = W * 0.5 - fw / 2, fy = H * 0.96 - fh;
+  drawScars(g, scars, (p, i) => { const q = woundAt(subject, p, i); return [fx + q[0] * fw, fy + q[1] * fh]; }, 42, t, false, '96,86,86');
+}
 
 /**
  * Draw a stronghold standing with its base line at (x, y), `w` pixels wide.
  * b: { tier, castle, flag, ruin, scars: [walls, gates, keep] from D.scars() }, o: { t, flip, flagW, shadow, depth (light it for the battlefield) }
  */
 export function drawKeep(g, b, x, y, w, { t = 0, flip = false, flagW = w * 0.2, shadow = true, depth = false } = {}) {
-  const K = KEEP[b.tier], key = [b.tier, b.castle, !!b.ruin].join(), full = keepArt(b.tier, b), px = w * Math.abs(g.getTransform().a), [bx, by, bw, bh] = K.box, h = (w * bh) / bw; let pic = full && sized(full, key, px); if (!pic) return h;
+  const K = keepFrame(b), key = [K.level, b.castle, !!b.ruin].join(), full = keepArt(b, b), px = w * Math.abs(g.getTransform().a), [bx, by, bw, bh] = K.box, h = (w * bh) / bw; let pic = full && sized(full, key, px); if (!pic) return h;
   if (depth) { pic = relief(pic, `${key}:${pic.width}`, flip, 0, 0); g.save(); g.translate(x + w * 0.07, y - h * 0.07); g.scale(1, 0.34); put(g, '8,8,16', 0, 0, w * 0.68, 0.7); g.restore(); g.globalAlpha = 1; } // the sun is at the upper left, so the ground beside the fort lies in its shade
   if (shadow) { g.save(); g.translate(x, y - h * 0.1); g.scale(1, 0.3); put(g, '24,14,6', 0, 0, w * 0.6, 0.8); g.restore(); g.globalAlpha = 1; }
   g.save(); g.imageSmoothingQuality = 'high'; g.translate(x, 0); if (flip) g.scale(-1, 1); g.drawImage(pic, -w / 2, y - h, w, h); g.restore();
   const side = flip ? -1 : 1, scars = b.scars || (b.ruin ? RUINED : null);
-  if (scars) drawScars(g, scars, (p, i) => { const q = woundAt(b.tier, p, i); return [x + side * (q[0] - 0.5) * w, y - h + q[1] * h]; }, w * 0.062, t, px < 150);
+  if (scars) drawScars(g, scars, (p, i) => { const q = woundAt(b, p, i); return [x + side * (q[0] - 0.5) * w, y - h + q[1] * h]; }, w * 0.062, t, px < 150);
   if (b.flag && flagW) waveFlag(g, b.flag, x + side * ((K.mast[0] - bx) / bw - 0.5) * w, y - h + ((K.mast[1] - by) / bh) * h + w * 0.02, flagW, t);
   return h;
 }
@@ -196,8 +235,8 @@ export class Collapse {
   get over() { return performance.now() >= this.t0 + this.ms; }
   /** The fort at time `now`: it shudders and cracks, the towers topple outward, everything drops into a burning heap, and the heap stays. */
   draw(g, x, y, w, now) {
-    const q = Math.max(0, Math.min(1, (now - this.t0) / this.ms)), t = now / 1000, [, , bw, bh] = KEEP[this.b.tier].box, h = (w * bh) / bw, side = this.flip ? -1 : 1;
-    if (!this.parts) { const a = keepArt(this.b.tier, this.b), d = keepArt(this.b.tier, { ...this.b, ruin: true }); if (!a || !d) return h; this.parts = fracture(a, d, this.b.tier); this.core = d; }
+    const q = Math.max(0, Math.min(1, (now - this.t0) / this.ms)), t = now / 1000, [, , bw, bh] = keepFrame(this.b).box, h = (w * bh) / bw, side = this.flip ? -1 : 1;
+    if (!this.parts) { const a = keepArt(this.b, this.b), d = keepArt(this.b, { ...this.b, ruin: true }); if (!a || !d) return h; this.parts = fracture(a, d, artLevel(this.b)); this.core = d; }
     g.save(); g.translate(x, y - h * 0.08); g.scale(1, 0.3); put(g, '14,9,8', 0, 0, w * 0.62, 0.85); g.restore(); g.globalAlpha = 1;
     const melt = this.still ? 1 : Math.min(1, Math.max(0, (q - 0.12) / 0.66)), sunk = 1 - 0.7 * melt * melt; g.globalAlpha = this.still ? q : Math.min(1, q * 5); g.drawImage(this.core, x - w * 0.46, y - h * sunk * 0.96, w * 0.92, h * sunk * 0.96); // the burnt core sinks behind the falling stone, so no gap shows the field
     const shiver = this.still ? 0 : Math.sin(now * 0.08) * 0.012 * Math.min(1, q * 7) * (1 - q);

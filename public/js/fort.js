@@ -1,5 +1,6 @@
 // The Fort screen: what the fort gives now, what the next level brings, the builders' clock, and the road through all ten stages.
 import * as D from '../shared/data.js';
+import { fortDesign } from '../shared/forts.js';
 import { esc, num, icon, price, portrait, basePic } from './ui.js';
 
 const own = (b) => b.fort ?? D.fortLevel(b), pct = (x) => `+${Math.round((x - 1) * 100)}%`;
@@ -39,7 +40,7 @@ function unlocks(level, p) {
   return out;
 }
 const unlockList = (list) => `<ul class="funlock">${list.map(([pic, t, d]) => `<li><span class="fpic">${pic}</span><div><b>${esc(t)}</b><small>${esc(d)}</small></div></li>`).join('')}</ul>`;
-const townPic = (b, p, cls = '') => `<canvas class="pt live ${cls}" role="img" aria-label="${D.TIERS[b.tier].name}" data-town="${esc(JSON.stringify({ tier: b.tier, castle: p.castle, ruin: !!b.destroyed, scars: (b.max && D.scars(b, b.max)) || undefined, flag: { id: p.flag.id, v: p.flag.v, c1: p.flag.c1, c2: p.flag.c2, p: p.flag.p, e: p.flag.e } }))}"></canvas>`;
+const townPic = (b, p, cls = '') => { const level = b.level || (b.lvl != null ? D.fortLevel(b) : D.firstLevel(b.tier || 1)); return '<canvas class="pt live ' + cls + '" role="img" aria-label="' + fortDesign(level).name + '" data-town="' + esc(JSON.stringify({ tier: b.tier || D.stageOf(level), lvl: b.lvl, fortLevel: level, castle: p.castle, ruin: !!b.destroyed, scars: (b.max && D.scars(b, b.max)) || undefined, flag: { id: p.flag.id, v: p.flag.v, c1: p.flag.c1, c2: p.flag.c2, p: p.flag.p, e: p.flag.e } })) + '"></canvas>'; };
 
 function building(S, f) {
   const b = S.p.flag.base, k = b.build, left = Math.max(0, k.until - S.now()), gems = D.speedGems(left);
@@ -55,37 +56,46 @@ function costs(S, n) {
     <div class="row"><button class="btn big gold" data-act="fortup" ${n.ready && !n.poor ? '' : 'disabled'}>${icon('hammer')} Upgrade</button>${n.poor ? `<button class="btn big" data-act="fortgems" ${n.ready ? '' : 'disabled'}>Pay missing with ${price('gems', n.gems, p.gems)}</button>` : ''}</div>`;
 }
 /** One of the ten stages on the road: shown small, opened with a tap. */
-function stageCard(i, level, p) {
-  const f = D.TIERS[i], first = f.level, done = Math.max(0, Math.min(D.STAGE_LEVELS, level - first + 1)), here = done > 0 && D.stageOf(level) === i;
-  return `<li><button class="fstage ${here ? 'here' : done ? 'done' : 'ahead'}" data-act="fortstage" data-id="${i}" ${here ? 'aria-current="step"' : ''}>${basePic(i, { castle: p.castle, flag: done ? p.flag : undefined })}<b>${f.name}</b><small>Levels ${first} to ${first + D.STAGE_LEVELS - 1}</small>${pips(done)}<em>${here ? 'You are here' : done ? 'Complete' : `${icon('lock')}Flag Level ${f.needs}`}</em></button></li>`;
+function levelCard(level, current, p) {
+  const d = fortDesign(level), done = level <= current, here = level === current;
+  return '<li><button class="fstage ' + (here ? 'here' : done ? 'done' : 'ahead') + '" data-act="fortstage" data-id="' + D.stageOf(level) + '" ' + (here ? 'aria-current="step"' : '') + '>' + basePic(D.stageOf(level), { castle: p.castle, flag: done ? p.flag : undefined, level }) + '<b>' + esc(d.name) + '</b><small>Level ' + level + '</small><em>' + (here ? 'You are here' : done ? 'Built' : 'Level ' + level) + '</em></button></li>';
+}
+function eraRoad(level, p) {
+  const eras = [];
+  for (let n = 1; n <= D.MAX_FORT_LEVEL; n++) {
+    const d = fortDesign(n);
+    if (!eras.length || eras[eras.length - 1].name !== d.era) eras.push({ name: d.era, levels: [] });
+    eras[eras.length - 1].levels.push(n);
+  }
+  return eras.map((era) => '<section class="fera"><h3>' + esc(era.name) + '</h3><ol class="fstages">' + era.levels.map((n) => levelCard(n, level, p)).join('') + '</ol></section>').join('');
 }
 export function fort(S) {
   const p = S.p, b = p.flag.base, n = fortPlan(p), now = D.fort(n.level), next = n.next, up = next && next.stage > now.stage, hp = b.destroyed ? 0 : b.hp / b.max;
   const news = next ? unlocks(next.level, p) : [], rows = ROWS.map(([ic, l, get]) => { const a = get(now, p), c = next && get(next, p); return `<div class="${next && a !== c ? 'up' : ''}"><dt>${icon(ic)}${l}</dt><dd>${a}${next && a !== c ? ` <em>→</em> <b>${c}</b>` : ''}</dd></div>`; }).join('');
-  return `<section class="fhero">${townPic(b, p)}<div class="fplate"><span class="fbadge" aria-hidden="true"><small>Fort</small><b>${n.level}</b></span><div><h1>${now.name}</h1><p>Stage ${now.stage} of ${D.FORT_STAGES}, level ${now.lvl} of ${D.STAGE_LEVELS}</p>${pips(now.lvl, 'big')}</div></div>
+  return `<section class="fhero">${townPic(b, p)}<div class="fplate"><span class="fbadge" aria-hidden="true"><small>Fort</small><b>${n.level}</b></span><div><h1>${esc(fortDesign(now.level).name)}</h1><p>${esc(fortDesign(now.level).era)} era, Fort Level ${now.level} of ${D.MAX_FORT_LEVEL}</p>${pips(now.lvl, 'big')}</div></div>
       <div class="fhp ${b.destroyed ? 'down' : ''}"><div><b>${b.destroyed ? 'Destroyed' : `${num(b.hp)} / ${num(b.max)} HP`}</b>${hp < 1 ? `<button class="btn sm gold" data-act="fortrepair">${icon('hammer')} ${b.destroyed ? 'Rebuild' : 'Repair'}</button>` : ''}</div><div class="bar ${hp < 1 ? 'redbar' : 'goodbar'}"><i style="transform:scaleX(${hp})"></i></div></div></section>
-    <div class="grid2 fgrid"><section class="panel fnext">${next ? `<div class="ptitle"><h2>${up ? `New stage: ${next.name}` : `Next: level ${next.lvl}`}</h2><span class="tag">Fort Level ${next.level}</span></div>
-      <div class="fprev ${up ? 'new' : ''}">${basePic(next.stage, { castle: p.castle, flag: p.flag, cls: 'live' })}<span class="fbadge"><small>Fort</small><b>${next.level}</b></span></div><p class="sub">${up ? next.desc : next.lvl < D.STAGE_LEVELS ? `${D.firstLevel(next.stage + 1) - next.level || ''} more after this to reach the ${D.TIERS[next.stage + 1]?.name || 'top'}.` : next.stage < D.FORT_STAGES ? `The last level before the ${D.TIERS[next.stage + 1].name}.` : 'The last level of all.'}</p>
-      ${news.length ? `<h3>Unlocks</h3>${unlockList(news)}` : ''}${b.build ? building(S, next) : costs(S, n)}` : `<div class="ptitle"><h2>Fort complete</h2><span class="tag ok">Top level</span></div><div class="fprev new">${basePic(now.stage, { castle: p.castle, flag: p.flag, cls: 'live' })}</div><p class="sub">The greatest stronghold in the realm. All ${D.MAX_FORT_LEVEL} Fort Levels are yours.</p>`}</section>
+    <div class="grid2 fgrid"><section class="panel fnext">${next ? `<div class="ptitle"><h2>Next: ${esc(fortDesign(next.level).name)}</h2><span class="tag">Fort Level ${next.level}</span></div>
+      <div class="fprev ${up ? 'new' : ''}">${basePic(next.stage, { castle: p.castle, flag: p.flag, cls: 'live', level: next.level })}<span class="fbadge"><small>Fort</small><b>${next.level}</b></span></div><p class="sub">${esc(fortDesign(next.level).desc)}</p>
+      ${news.length ? `<h3>Unlocks</h3>${unlockList(news)}` : ''}${b.build ? building(S, next) : costs(S, n)}` : `<div class="ptitle"><h2>Fort complete</h2><span class="tag ok">Top level</span></div><div class="fprev new">${basePic(now.stage, { castle: p.castle, flag: p.flag, cls: 'live', level: now.level })}</div><p class="sub">The greatest stronghold in the realm. All ${D.MAX_FORT_LEVEL} Fort Levels are yours.</p>`}</section>
       <div><section class="panel fnow"><div class="ptitle"><h2>What your fort gives</h2>${next ? '<span class="timer">Now <em>→</em> next level</span>' : ''}</div><dl class="ffeat">${rows}</dl></section>
       <section class="panel"><div class="ptitle"><h2>Structures you can craft</h2><span class="timer"><b>${now.structures.length}</b> of ${Object.keys(D.STRUCTURES).length} plans</span></div><ul class="fplans">${Object.entries(D.STRUCTURES).map(([k, s]) => { const ok = now.structures.includes(k); return `<li class="${ok ? '' : 'off'}" title="${esc(s.desc)}"><img src="/assets/structs/${k}.png" alt=""><b>${s.name}</b><small>${ok ? 'Ready' : `Fort Level ${s.fort}`}</small></li>`; }).join('')}</ul></section></div></div>
-    <section class="panel froad"><div class="ptitle"><h2>The road to the Futuristic Citadel</h2><span class="timer"><b>${n.level}</b> of ${D.MAX_FORT_LEVEL} levels built</span></div><div class="bar goldbar"><i style="transform:scaleX(${n.level / D.MAX_FORT_LEVEL})"></i></div><ol class="fstages">${Array.from({ length: D.FORT_STAGES }, (_, i) => stageCard(i + 1, n.level, p)).join('')}</ol></section>`;
+    <section class="panel froad"><div class="ptitle"><h2>The road to the Futuristic Citadel</h2><span class="timer"><b>${n.level}</b> of ${D.MAX_FORT_LEVEL} levels built</span></div><div class="bar goldbar"><i style="transform:scaleX(${n.level / D.MAX_FORT_LEVEL})"></i></div>${eraRoad(n.level, p)}</section>`;
 }
 /** A closer look at one stage: its town, its numbers from first to last level, and what each level opens. */
 export function stageSheet(S, i) {
   const p = S.p, a = D.TIERS[i], z = D.fort(a.level + D.STAGE_LEVELS - 1), level = own(p.flag.base);
-  return `<div class="fsheet"><div class="fpeek">${townPic({ tier: i }, p)}</div><h2>${a.name}</h2><p class="sub">${a.desc}</p><p class="chips"><span class="tag">Fort Levels ${a.level} to ${z.level}</span><span class="tag ${p.flag.level >= a.needs ? 'ok' : 'warn'}">Flag Level ${a.needs}</span></p>
+  return `<div class="fsheet"><div class="fpeek">${townPic({ tier: i, level: a.level }, p)}</div><h2>${a.name}</h2><p class="sub">${a.desc}</p><p class="chips"><span class="tag">Fort Levels ${a.level} to ${z.level}</span><span class="tag ${p.flag.level >= a.needs ? 'ok' : 'warn'}">Flag Level ${a.needs}</span></p>
     <dl class="ffeat">${ROWS.map(([ic, l, get]) => { const x = get(a, p), y = get(z, p); return `<div><dt>${icon(ic)}${l}</dt><dd>${x}${x !== y ? ` <em>to</em> <b>${y}</b>` : ''}</dd></div>`; }).join('')}</dl>
     ${Array.from({ length: D.STAGE_LEVELS }, (_, k) => a.level + k).map((l) => [l, unlocks(l, p)]).filter(([, u]) => u.length).map(([l, u]) => `<h3>Fort Level ${l} ${l <= level ? '<span class="tag ok">Done</span>' : ''}</h3>${unlockList(u)}`).join('')}</div>`;
 }
 /** The short card on the home screen. */
 export function fortCard(S) {
   const p = S.p, b = p.flag.base, n = fortPlan(p), next = n.next; if (!next) return '<div class="nexttier"><div><b>The fort is complete</b><small class="ok">All 50 levels are built.</small><button class="btn" data-act="go" data-id="fort">See your fort</button></div></div>';
-  return `<div class="nexttier">${basePic(next.stage, { castle: p.castle, flag: p.flag })}<div><b>${b.build ? 'Building' : 'Next'}: ${next.stage > b.tier ? next.name : `level ${next.lvl} of ${D.STAGE_LEVELS}`}</b>${b.build ? `<small class="ok">${b.destroyed ? 'The builders wait for repairs' : `Ready in <span data-build="${b.build.until}">${countdown(b.build.until - S.now())}</span>`}</small>` : `<small class="${n.why ? 'warn' : 'ok'}">${esc(n.why || `Takes ${span(next.time / pace(p))}`)}</small><div class="chips">${Object.entries(next.cost).map(([k, c]) => price(k, c, p.devInfinite ? undefined : n.have(k))).join('')}</div>`}<button class="btn gold" data-act="go" data-id="fort">${icon('fort')} Open the Fort</button></div></div>`;
+  return `<div class="nexttier">${basePic(next.stage, { castle: p.castle, flag: p.flag, level: next.level })}<div><b>${b.build ? 'Building' : 'Next'}: ${esc(fortDesign(next.level).name)}</b>${b.build ? `<small class="ok">${b.destroyed ? 'The builders wait for repairs' : `Ready in <span data-build="${b.build.until}">${countdown(b.build.until - S.now())}</span>`}</small>` : `<small class="${n.why ? 'warn' : 'ok'}">${esc(n.why || `Takes ${span(next.time / pace(p))}`)}</small><div class="chips">${Object.entries(next.cost).map(([k, c]) => price(k, c, p.devInfinite ? undefined : n.have(k))).join('')}</div>`}<button class="btn gold" data-act="go" data-id="fort">${icon('fort')} Open the Fort</button></div></div>`;
 }
 /** What to say when the builders are done. */
 export function fortDone(S, m) {
   const f = D.fort(m.level), p = S.p, gift = m.gifts?.[0];
-  return `<div class="reveal fdone">${m.raised ? '<canvas id="confetti"></canvas>' : ''}<h2>${m.raised ? f.name : `Fort Level ${f.level}`}</h2><div class="fpeek">${townPic({ tier: f.stage }, p)}<span class="fbadge"><small>Fort</small><b>${f.level}</b></span></div><p>${m.raised ? f.desc : `Your ${f.name} is now level ${f.lvl} of ${D.STAGE_LEVELS}.`}</p>${pips(f.lvl, 'big')}
+  return `<div class="reveal fdone">${m.raised ? '<canvas id="confetti"></canvas>' : ''}<h2>${esc(fortDesign(f.level).name)}</h2><div class="fpeek">${townPic({ tier: f.stage, level: f.level }, p)}<span class="fbadge"><small>Fort</small><b>${f.level}</b></span></div><p>${esc(fortDesign(f.level).desc)}</p>${pips(f.lvl, 'big')}
     ${unlockList(unlocks(m.level, p))}${gift && !gift.isNew ? '<p class="note">You already knew this soldier, so fresh recruits joined instead.</p>' : ''}<div class="row"><button class="btn big" data-act="close">Magnificent</button><button class="btn big gold" data-act="fortopen">${m.level < D.MAX_FORT_LEVEL ? 'Plan the next level' : 'See your fort'}</button></div></div>`;
 }

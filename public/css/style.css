@@ -38,7 +38,6 @@ b, strong, .price, .timer { font-variant-numeric: tabular-nums; }
 #opening canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .op-gate { position: absolute; inset: 0; width: 100%; display: grid; place-items: center; background: radial-gradient(60% 40% at 50% 50%, #1a1512, #000); transition: opacity .35s; animation: op-in .5s both; } .op-gate.gone { opacity: 0; pointer-events: none; } .op-gate:focus-visible { outline: 0; }
 .op-gate b { font: 700 clamp(1.5rem, 4.5vw, 2.1rem)/1 var(--serif); padding: 18px 8px; border-block: 1px solid #ffffff38; background: linear-gradient(#fff, #aab2bb 48%, #6d757f 54%, #d4dae0); -webkit-background-clip: text; background-clip: text; color: transparent; animation: op-breathe 2.4s ease-in-out infinite; } @keyframes op-breathe { 50% { opacity: .55; } } @keyframes op-in { from { opacity: 0; } }
-.op-skip { position: absolute; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); min-height: 44px; padding: 0 18px; border: 1px solid #ffffff40; border-radius: 8px; background: #0009; color: #d5dae0; font: 700 1.05rem var(--serif); } .op-skip:hover { color: #fff; border-color: #ffffff80; }
 #embers { position: fixed; inset: 0; z-index: -1; width: 100%; height: 100%; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .op-gate b { animation: none; } }
 

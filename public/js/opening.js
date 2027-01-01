@@ -162,14 +162,12 @@ export function opening({ onMusic = () => {} } = {}) {
   const el = $('#opening'); let end, over = false, raf = 0, scene = null, sung = false; const done = new Promise((r) => { end = r; });
   const sing = () => { if (!sung) { sung = true; onMusic(); } };
   // Nothing behind the opening can be reached until it is over.
-  const behind = [...$$('#app > *'), ...$$('body > :not(#app, #opening, script)')], keys = (e) => { if (e.key === 'Escape') $('.op-skip:not([hidden])', el)?.click(); };
-  const finish = (quiet) => { if (over) return; over = true; cancelAnimationFrame(raf); hush(false); removeEventListener('resize', fit); removeEventListener('keydown', keys); for (const e of behind) e.inert = false; el.dataset.state = 'done'; el.hidden = true; el.innerHTML = ''; if (!quiet) sing(); end(); };
+  const behind = [...$('#app > *'), ...$('body > :not(#app, #opening, script)')];
+  const finish = (quiet) => { if (over) return; over = true; cancelAnimationFrame(raf); hush(false); removeEventListener('resize', fit); for (const e of behind) e.inert = false; el.dataset.state = 'done'; el.hidden = true; el.innerHTML = ''; if (!quiet) sing(); end(); };
   const fit = () => { if (scene) { scene.shine = scene.beam = scene.heat = null; scene.fit(); } };
   if (Q.get('intro') === 'skip') { finish(); return { done, cut: () => {} }; }
-  let seen = false; try { seen = !!localStorage.getItem(SEEN); } catch { /* storage blocked: always play in full */ }
   (async () => {
-    hush(true); for (const e of behind) e.inert = true; addEventListener('keydown', keys); el.innerHTML = '<canvas aria-hidden="true"></canvas><button class="op-gate" hidden><b>Tap to start</b></button><button class="op-skip" hidden>Skip</button>'; const gate = $('.op-gate', el), skip = $('.op-skip', el);
-    skip.hidden = !seen; skip.onclick = (e) => { e.stopPropagation(); unlock(); finish(); };
+    hush(true); for (const e of behind) e.inert = true; el.innerHTML = '<canvas aria-hidden="true"></canvas><button class="op-gate" hidden><b>Tap to start</b></button>'; const gate = $('.op-gate', el);
     const sound = silent() ? true : await prime(); if (over) return; let tapped = Promise.resolve();
     if (!sound) { tapped = new Promise((r) => { gate.onclick = () => { unlock(); r(); }; }); gate.hidden = false; el.dataset.state = 'gate'; gate.focus({ preventScroll: true }); }
     await Promise.race([document.fonts.load('700 100px Grenze', 'SCARS OF WAR').catch(() => {}), new Promise((r) => setTimeout(r, 1500))]); await new Promise((r) => setTimeout(r, 30)); if (over) return;

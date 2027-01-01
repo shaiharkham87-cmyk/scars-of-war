@@ -24,7 +24,7 @@ export class Tactics {
     Object.assign(this, { players, bases, weather, mode, bossId: boss, round: 0, turn: null, queue: [], seq: 1, over: null, ev: [], marks: [], fuses: [], ents: new Map() });
     this.maxRounds = rounds || (boss ? D.BOSS_ROUNDS : D.MAX_ROUNDS);
     for (const p of players) Object.assign(p, { cp: 0, stats: { deploys: 0, kills: 0, damage: 0, healed: 0, crafts: 0, structures: 0, baseDamage: 0 } });
-    for (const b of bases) if (b) { b.start = b.hp; b.def = D.fortOf(b).def; }
+    for (const b of bases) if (b) { b.start = b.hp; b.def = b.den ? D.fortOf(b).def.map((g) => ({ ...g, proj: 'stone' })) : D.fortOf(b).def; } // a den has no guns, only boulders
     if (boss) {
       const b = D.bossById(boss), fx = D.weatherFx(weather, {}, true);
       this.bossDef = b; this.phase = 1;
@@ -251,7 +251,7 @@ export class Tactics {
   garrison(b, team) {
     if (!b) return; const f = b.ruin ? { guards: 0 } : D.fortOf(b), seat = this.players.findIndex((p) => p.team === team), c = team ? COLS - 1 : 0;
     for (let i = 0; i < f.guards; i++) { const r = [0, 4, 1][i]; // the middle lane stays clear, so nobody stands in front of the fort
-      if (this.at(c, r)) continue; const e = this.spawn(D.GUARDS[i], team, seat, c, r, f.guardLevel); e.guard = true; e.from = 'the garrison'; }
+      if (this.at(c, r)) continue; const e = this.spawn((b.den ? D.DEN_GUARDS : D.GUARDS)[i], team, seat, c, r, f.guardLevel); e.guard = true; e.from = b.den ? 'the den' : 'the garrison'; }
     // Soldiers stationed in the attacked territory stand in the next free places of the two back columns.
     for (const t of b.troops || []) { const s = [[c, 3], [c, 1], [c, 0], [c, 4], [team ? c - 1 : 1, 0], [team ? c - 1 : 1, 4]].find(([x, y]) => !this.at(x, y)); if (!s) break; const e = this.spawn(t.unit, team, seat, ...s, t.lvl); e.guard = true; e.from = b.post; }
   }

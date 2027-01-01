@@ -5,16 +5,19 @@ import { act } from './net.js';
 import { sfx, music } from './audio.js';
 import { preload } from './art.js';
 import { flagEl } from './flags.js';
-import { Board, TEAM, drawShot } from './board.js';
+import { Board, TEAM } from './board.js';
+import { Vfx, TONES, drawShot, elementOf, toneOf } from './vfx.js';
+import { pose, styleOf, hitDelay, RELEASE, FLIGHT, GUN_FLIGHT, DYING, BOSS_DYING } from './anim.js';
 
 const GLOW = { attack: '#ff5266', defend: '#62e0a0', advance: '#4f9bff' };
+const flies = (e) => e.k === 'u' && !!(e.boss ? D.bossById(e.u) : D.UNITS[e.u])?.fly;
 const UNIT_KINDS = Object.keys(D.UNIT_ACTIONS);
 const SOUND = { arrow: 'arrow', stone: 'arrow', ring: 'arrow', bolt: 'arrow', harpoon: 'arrow', storm: 'storm', ball: 'blast', bomb: 'blast', null: 'melee' };
 export const wagerText = (s) => (!s || s.type === 'friendly' ? 'Friendly match' : s.type === 'land' ? `${s.amount} ${s.amount === 1 ? 'territory' : 'territories'} at stake` : s.type === 'gems' ? `${num(s.amount)} earned gems each` : `${num(s.amount)} ${D.MAT_NAMES[s.mat]} each`);
 
 export class BattleView {
   constructor(el, m, { mats, leave, skins }) {
-    Object.assign(this, { el, m, team: m.team, mats, leave, skins, ents: new Map(), fx: [], shots: [], pops: [], script: [], mode: null, sel: null, hand: 0, st: m.st, you: m.you, phase: m.phase, dead: false });
+    Object.assign(this, { el, m, team: m.team, mats, leave, skins, ents: new Map(), vfx: new Vfx(calm.matches), shots: [], pops: [], script: [], mode: null, sel: null, hand: 0, st: m.st, you: m.you, phase: m.phase, dead: false });
     this.until = performance.now() + m.phase.left; this.startAt = performance.now() + m.startsIn;
     this.weather = D.WEATHER.find((w) => w.id === m.weather); this.boss = m.boss && D.bossById(m.boss);
     const side = (t) => { const ps = m.players.filter((p) => p.team === t), b = m.bases[t]; return `<div class="bt-side ${t === this.team ? 'ally' : 'foe'}">${flagEl(b?.flag || ps[0]?.flag, 'big')}<div class="bt-who"><b>${ps.map((p) => esc(p.name) + (p.ai ? ' <i>AI</i>' : '')).join(' & ')}</b><div class="hpbar" data-hp="${t}"><i></i><span></span></div></div></div>`; };
@@ -24,10 +27,10 @@ export class BattleView {
       <footer class="bt-hand"><div id="bt-orders"></div><div class="bt-row"><div class="cp" id="bt-cp"></div><div class="bt-cards" id="bt-cards"></div><div class="bt-crafts" id="bt-crafts"></div><button class="btn big gold" id="bt-end" title="End your turn without acting">Pass</button></div></footer>`;
     el.hidden = false; document.body.classList.add('in-battle'); music('battle');
     this.cv = $('#field', el); this.board = new Board(this.cv, { team: this.team, boss: m.boss, weather: this.weather });
-    preload([...m.deck, ...m.st.ents.filter((e) => e.k === 'u').map((e) => e.u), ...(m.boss ? [m.boss] : [])]);
+    preload([...m.deck, ...m.st.ents.filter((e) => e.k === 'u').map((e) => e.u), ...(m.boss ? [m.boss] : []), ...(m.wild ? D.MONSTERS : [])]);
     this.sync(m.st); this.hud(); this.cards(); this.bind();
-    if (m.startsIn > 900) this.banner(m.war ? (m.war.defending ? 'You are under attack!' : 'War!') : this.boss ? this.boss.name : 'Prepare for battle', m.war ? `${m.war.attacker} marches on ${m.war.defender}` : this.boss ? this.boss.title : wagerText(m.stake), m.war?.defending ? 'bad' : '', Math.min(2600, m.startsIn));
-    sfx(m.war || this.boss ? 'roar' : 'horn');
+    if (m.startsIn > 900) this.banner(m.war ? (m.war.defending ? 'You are under attack!' : 'War!') : this.boss ? this.boss.name : m.wild ? 'The Wild Horde' : 'Prepare for battle', m.war ? `${m.war.attacker} marches on ${m.war.defender}` : this.boss ? this.boss.title : m.wild ? `Beasts hold this land. ${wagerText(m.stake)}` : wagerText(m.stake), m.war?.defending ? 'bad' : '', Math.min(2600, m.startsIn));
+    sfx(m.war || this.boss || m.wild ? 'roar' : 'horn');
     let last = performance.now(); const loop = (now) => { if (this.dead) return; requestAnimationFrame(loop); const dt = Math.min(0.05, (now - last) / 1000); last = now; this.frame(now, dt); }; requestAnimationFrame(loop);
   }
   destroy() { this.dead = true; this.ac?.abort(); this.el.hidden = true; this.el.innerHTML = ''; document.body.classList.remove('in-battle'); }
@@ -49,39 +52,81 @@ export class BattleView {
     this.until = performance.now() + m.ms; this.next = m.st; this.mode = null; this.sel = null; this.you = m.you; this.hud(); this.cards();
     // Lay the server's events on a timeline that fits its pause. Effects of a hit land when the blow or projectile arrives.
     const W = { mv: 0.7, at: 1, ph: 4, ab: 2.500, die: 0.3, sp: 0.5, bo: 0.4, df: 0.6 }, total = m.ev.reduce((n, e) => n + (W[e[0]] || 0), 0), unit = Math.max(0, m.ms - 650) / Math.max(1, total), t0 = performance.now() + 150; let cur = 0, hit = 0;
-    for (const e of m.ev) { const k = e[0]; if (k === 'at') { this.script.push([t0 + cur, e]); hit = cur + (e[3] ? 260 : 130); cur += unit; } else if (k === 'mv') { this.script.push([t0 + cur, e]); cur += W.mv * unit; hit = cur; } else { const at = Math.max(hit, 0); this.script.push([t0 + at, e]); if (W[k]) { cur = Math.max(cur, at) + W[k] * unit * (k === 'die' ? 0.3 : 1); if (k === 'ph' || k === 'ab') hit = cur; } } }
+    for (const e of m.ev) { const k = e[0]; if (k === 'at') { this.script.push([t0 + cur, e]); hit = cur + hitDelay(typeof e[1] === 'number' ? this.ents.get(e[1]) || { k: 'u' } : null, e[3]); cur += unit; } else if (k === 'mv') { this.script.push([t0 + cur, e]); cur += W.mv * unit; hit = cur; } else { const at = Math.max(hit, 0); this.script.push([t0 + at, e]); if (W[k]) { cur = Math.max(cur, at) + W[k] * unit * (k === 'die' ? 0.3 : 1); if (k === 'ph' || k === 'ab') hit = cur; } } }
     this.script.sort((a, b) => a[0] - b[0]);
   }
   /** Jump to the end of a replay that is still running. */
-  flush() { if (this.next) { for (const [, e] of this.script) if (e[0] === 'hb') this.baseHp(e[1], e[3]); this.script = []; this.sync(this.next); this.st = this.next; this.next = null; this.hud(); } }
+  flush() { if (this.next) { for (const [, e] of this.script) { if (e[0] === 'hb') this.baseHp(e[1], e[3]); const x = e[0] === 'die' && this.ents.get(e[1]); if (x && !x.dying) this.fall(x, performance.now()); } this.script = []; this.sync(this.next); this.st = this.next; this.next = null; this.hud(); } }
   sync(st) {
     const seen = new Set();
     for (const s of st.ents) { seen.add(s.id); let e = this.ents.get(s.id); const [x, y] = this.at(s); if (!e) { e = { born: performance.now() }; this.ents.set(s.id, e); } const keep = e.path ? { x: e.x, y: e.y } : { x, y }; Object.assign(e, { sh: 0, sl: 0, gd: null }, s, keep); }
     for (const [id, e] of this.ents) if (!seen.has(id) && !e.dying) this.ents.delete(id);
   }
   at(e) { if (!this.board.layout()) return [0, 0]; if (e.u === 'bridge') { const a = this.board.pos(4, e.r), b = this.board.pos(5, e.r); return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; } return this.board.pos(e.c, e.r); }
-  ref(r) { if (typeof r === 'number') { const e = this.ents.get(r); return e && [e.x, e.y - this.board.size * (e.k === 's' ? 0.45 : 0.3)]; } const t = Number(r[1]), [x, y] = this.board.basePos(t); return [x, y - this.board.baseSize() * (r[0] === 'g' ? 0.5 : 0.28)]; }
+  ref(r) { if (typeof r === 'number') { const e = this.ents.get(r); return e && this.mid(e); } const t = Number(r[1]), [x, y] = this.board.basePos(t); return [x, y - this.board.baseSize() * (r[0] === 'g' ? 0.5 : 0.28)]; }
+
+  /** The middle of a piece as it is drawn: the chest of a soldier, the mouth of a gun. */
+  mid(e) { const S = this.board.size; return [e.x, e.y - S * (e.k === 's' ? 0.45 : e.boss ? 0.5 : 0.2) - (flies(e) ? S * 0.24 : 0)]; }
 
   /* -------------------------------------------------------------- replay */
   play(e, now) {
-    const [k, id] = e, x = this.ents.get(id), S = this.board.size;
+    const [k, id] = e, x = this.ents.get(id), S = this.board.size, V = this.vfx;
     switch (k) {
-      case 'mv': if (x) { x.path = [[x.x, x.y], ...e[2].map(([c, r]) => this.board.pos(c, r))]; x.t0 = now; x.dur = Math.min(420, 150 * e[2].length + 60); [x.c, x.r] = e[2].at(-1); } break;
-      case 'at': { const a = this.ref(id), b = this.ref(e[2]); if (!a || !b) break; if (x) { const d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, n = e[3] ? -S * 0.08 : S * 0.34; x.lunge = { x: ((b[0] - a[0]) / d) * n, y: ((b[1] - a[1]) / d) * n, t0: now }; } if (e[3]) this.shots.push({ x0: a[0], y0: a[1], x1: b[0], y1: b[1], kind: e[3], t0: now }); sfx(SOUND[e[3]] || 'magic'); break; }
-      case 'hp': if (x) { x.hp = e[3]; x.sh = e[4]; if (e[2] < 0) { x.hit = now; this.pop(x.x, x.y - S * 0.7, num(-e[2]), x.t === this.team ? '#ff9aa4' : '#fff3c4'); } else if (e[2] > 0) this.pop(x.x, x.y - S * 0.7, '+' + num(e[2]), '#8ff0a8'); if (x.boss) this.bossHp(x); } break;
-      case 'hb': this.baseHp(id, e[3]); this.shake = { team: id, t0: now }; { const [a, b] = this.board.basePos(id); this.pop(a, b - this.board.baseSize() * 0.55, '-' + num(e[2]), '#ffd76a', 1.400); } if (e[3] <= 0) { sfx('tower'); this.burst(id); } break;
-      case 'die': if (x) { x.dying = now; x.hp = 0; sfx(x.k === 's' ? 'tower' : 'death'); } break;
-      case 'bo': { const [a, b] = this.board.pos(e[1], e[2]); this.fx.push({ x: a, y: b, r: this.board.cw * (e[3] + 0.65), t0: now, kind: e[4] }); sfx('blast'); break; }
-      case 'sp': { const s = e[1], [a, b] = this.at(s); this.ents.set(s.id, { sh: 0, sl: 0, ...s, x: a, y: b, born: now }); sfx(s.k === 's' ? 'build' : 'deploy'); break; }
-      case 'df': if (x) { x.st = 'hold'; x.gd = e[2]; this.pop(x.x, x.y - S * 0.95, 'Defending', '#9fdcff', 0.8); sfx('card'); } break;
-      case 'bk': if (x) this.pop(x.x, x.y - S * 1.1, 'Blocked!', '#9fdcff', 0.9); break;
-      case 'sh': if (x) x.sh = e[2]; break; case 'sl': if (x) x.sl = 1; break; case 'he': sfx('heal'); break; case 'st': if (x) x.st = e[2]; break;
-      case 'ph': sfx('roar'); this.banner(`Phase ${id}: ${e[2]}`, id === 3 ? `${this.boss.name} leaves the throne and marches on your base` : 'New abilities unlocked', 'rage', 1700); this.shake = { team: 0, t0: now }; $('#bt-ph').textContent = `Phase ${id}`; break;
-      case 'ab': this.tag(id); sfx('warn'); break; case 'mk': this.st = { ...this.st, marks: id }; break; case 'pk': if (x && D.PERKS[x.u]) this.pop(x.x, x.y - S * 0.95, D.PERKS[x.u].name, '#ffd76a', 0.8); break; case 'dr': toast(`${this.boss.name} drained ${id} Command Points`, 'bad'); break;
+      case 'mv': if (x) { const n = e[2].length, next = this.script.find((s) => s[1][0] === 'at' || s[1][0] === 'mv'), room = next ? Math.max(170, next[0] - now) : Infinity; x.path = [[x.x, x.y], ...e[2].map(([c, r]) => this.board.pos(c, r))]; x.t0 = now; x.dur = Math.min(room, 640, 250 * n + 40); [x.c, x.r] = e[2].at(-1); } break;
+      case 'at': this.strike(x, id, e[2], e[3], now); break;
+      case 'snd': sfx(id); break;
+      case 'hp': if (x) {
+        const [a, b] = this.mid(x), held = x.sh > 0 || x.st === 'hold'; x.hp = e[3]; x.sh = e[4];
+        if (e[2] < 0) { const d = this.blow, near = d && now - d.t < 900, away = near ? d : { x: x.t === this.team ? -1 : 1, y: 0 }; Object.assign(x, { hit: now, hitX: away.x, hitY: away.y }); if (held) V.ripple(a, b, S * (x.boss ? 0.95 : 0.52), now); this.pop(x.x, x.y - S * 0.7, num(-e[2]), x.t === this.team ? '#ff9aa4' : '#fff3c4'); } else if (e[2] > 0) { V.heal(a, b, S * (x.boss ? 1.5 : 1), now); this.pop(x.x, x.y - S * 0.7, '+' + num(e[2]), '#8ff0a8'); }
+        if (x.boss) this.bossHp(x);
+      } break;
+      case 'hb': { this.baseHp(id, e[3]); this.shake = { team: id, t0: now }; const [a, b] = this.board.basePos(id), H = this.board.baseSize(); this.pop(a, b - H * 0.55, '-' + num(e[2]), '#ffd76a', 1.400); V.shards(a, b - H * 0.3, S * 0.8, now, TONES.stone, 9); V.smoke(a, b - H * 0.24, S, now, TONES.stone, 5); V.shake(now, 4, 300); if (e[3] <= 0) { sfx('tower'); this.burst(id); } break; }
+      case 'die': if (x && !x.dying) { this.fall(x, now); sfx(x.k === 's' ? 'tower' : 'death'); } break;
+      case 'bo': { const [a, b] = this.board.pos(e[1], e[2]), r = this.board.cw * (e[3] + 0.65); V.blast(a, b, r, now, e[4]); this.blow = null; V.shake(now, e[4] === 'quake' ? 11 : e[3] > 1 ? 8 : 4); sfx('blast'); break; }
+      case 'sp': { const s = e[1], [a, b] = this.at(s); this.ents.set(s.id, { sh: 0, sl: 0, ...s, x: a, y: b, born: now }); const f = b + this.board.ch * 0.33; V.dust(a, f, S * (s.k === 's' ? 1.3 : 1), now + 150, s.k === 's' ? 12 : 6); V.ring(a, f, S * 0.6, now, s.t === this.team ? '96,160,255' : '255,92,110', { life: 420, w: 3 }); sfx(s.k === 's' ? 'build' : 'deploy'); break; }
+      case 'df': if (x) { x.st = 'hold'; x.gd = e[2]; const [a, b] = this.mid(x); V.ripple(a, b, S * 0.5, now); this.pop(x.x, x.y - S * 0.95, 'Defending', '#9fdcff', 0.8); sfx('card'); } break;
+      case 'bk': if (x) { const [a, b] = this.mid(x); V.ripple(a, b, S * 0.66, now); V.sparks(a, b, S * 0.8, now, TONES.ward, 10); this.pop(x.x, x.y - S * 1.1, 'Blocked!', '#9fdcff', 0.9); } break;
+      case 'sh': if (x) { if (e[2] > (x.sh || 0)) { const [a, b] = this.mid(x); V.ripple(a, b, S * 0.48, now); } x.sh = e[2]; for (const s of this.ents.values()) if (s.u === 'aegis' && s.t === x.t && D.cheb(s, x) <= 2) s.pulse = now; } break;
+      case 'sl': if (x) { x.sl = 1; V.ring(x.x, x.y + this.board.ch * 0.33, S * 0.55, now, TONES.ice[1], { life: 520, w: 4 }); } break;
+      case 'he': if (x) { x.clip = { kind: 'heal', x: 0, y: 0, t0: now }; x.tone = TONES.heal[1]; V.rune(x.x, x.y + this.board.ch * 0.33, S * 0.66, now, TONES.heal); } sfx('heal'); break;
+      case 'st': if (x) x.st = e[2]; break;
+      case 'ph': sfx('roar'); this.banner(`Phase ${id}: ${e[2]}`, id === 3 ? `${this.boss.name} leaves the throne and marches on your base` : 'New abilities unlocked', 'rage', 1700); this.shake = { team: 0, t0: now }; $('#bt-ph').textContent = `Phase ${id}`; this.rouse(now); V.shake(now + 480, 12, 650); break;
+      case 'ab': this.tag(id); this.rouse(now); V.shake(now + 580, e[2] === 'slam' ? 13 : 7, 480); sfx('warn'); break;
+      case 'mk': this.st = { ...this.st, marks: id }; break;
+      case 'pk': if (x && D.PERKS[x.u]) this.pop(x.x, x.y - S * 0.95, D.PERKS[x.u].name, '#ffd76a', 0.8); break;
+      case 'dr': toast(`${this.boss.name} drained ${id} Command Points`, 'bad'); break;
     }
   }
+  /** An attack, from wind-up to impact. `x` is the attacker, or undefined for a gun on a fort. */
+  strike(x, id, target, proj, now) {
+    const a = this.ref(id), b = this.ref(target); if (!a || !b) return;
+    const S = this.board.size, V = this.vfx, L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, dx = (b[0] - a[0]) / L, dy = (b[1] - a[1]) / L, dir = Math.atan2(dy, dx), at = now + hitDelay(x, proj), tone = toneOf(proj), foot = this.board.ch * 0.33, big = x?.boss;
+    this.blow = { x: dx, y: dy, t: at }; this.script.push([at - 30, ['snd', SOUND[proj] || 'magic']]); this.script.sort((p, q) => p[0] - q[0]);
+    if (!x || x.k === 's') { // a gun: fire and smoke at the mouth, then the shell on its way
+      if (x) Object.assign(x, { kick: now, kickX: dx, kickY: dy }); const heavy = proj === 'ball' || proj === 'bomb', y = a[1] - (x?.u === 'tower' ? S * 0.35 : 0), mouth = heavy ? [a[0] + dx * S * 0.3, a[1] + dy * S * 0.3] : [a[0], y];
+      if (heavy) V.muzzle(a[0], a[1], S, now, dir); else if (proj === 'bolt') { V.muzzle(a[0], a[1], S * 0.6, now, dir); } else if (proj === 'stone') V.dust(a[0], a[1], S, now, 5); else V.add('glow', { x: a[0], y, r: S * 0.3, t0: now, life: 160, rgb: tone[0], a: 0.7, grow: 0.4 });
+      this.shots.push({ x0: mouth[0], y0: mouth[1], x1: b[0], y1: b[1], kind: proj, t0: now, ms: GUN_FLIGHT, gun: true }); V.sparks(b[0], b[1], S * (heavy ? 1 : 0.7), at, tone, heavy ? 14 : 8, dir + Math.PI); return;
+    }
+    const style = styleOf(x.u, proj), beast = big || D.UNITS[x.u]?.monster; x.clip = { kind: style, x: dx, y: dy, t0: now }; x.tone = tone[1];
+    if (style === 'melee') {
+      V.slash(b[0], b[1], S * (big ? 1.5 : 1), at, dir, big ? TONES[elementOf(this.boss)] : TONES.steel, beast); V.sparks(b[0] - dx * S * 0.12, b[1] - dy * S * 0.12, S * (big ? 1.4 : 1), at, TONES.steel, big ? 22 : 13, dir); if (!flies(x)) V.dust(x.x, x.y + foot, S, now + 150, 4);
+      if (big) { V.ring(b[0], b[1] + S * 0.2, S * 1.1, at, TONES[elementOf(this.boss)][1]); V.shake(at, 9); } return;
+    }
+    if (style === 'cast') { V.rune(x.x, x.y + foot, S * 0.68, now, tone); V.embers(a[0], a[1], S * 0.8, now + 60, tone, 7); }
+    V.add('glow', { x: a[0] + dx * S * 0.25, y: a[1] + dy * S * 0.2, r: S * (big ? 0.8 : 0.4), t0: now + RELEASE - 50, life: 210, rgb: tone[1], a: 0.9, grow: 0.5 });
+    this.shots.push({ x0: a[0] + dx * S * 0.22, y0: a[1] + dy * S * 0.16, x1: b[0], y1: b[1], kind: proj, t0: now + RELEASE, ms: FLIGHT, big }); V.sparks(b[0], b[1], S * (big ? 1.3 : 0.85), at, tone, big ? 20 : 11, dir + Math.PI); if (style === 'cast' || big) V.ring(b[0], b[1] + S * 0.2, S * (big ? 1 : 0.5), at, tone[1], { life: 380, w: 4 }); if (big) V.shake(at, 6);
+  }
+  /** A boss gathers its element before something terrible. */
+  rouse(now) { const x = [...this.ents.values()].find((e) => e.boss && !e.dying); if (!x) return; const T = TONES[elementOf(this.boss)], [a, b] = this.mid(x); x.clip = { kind: 'special', x: 0, y: 0, t0: now }; x.tone = T[1]; this.vfx.gather(a, b, this.board.size * 1.25, now, T, 560); if (!calm.matches) for (let i = 0; i < 5; i++) this.vfx.bolt(a + Math.cos(i * 1.26) * this.board.size * 1.4, b + Math.sin(i * 1.26) * this.board.size * 0.9, a, b, now + 430 + i * 28, T); }
+  /** A piece goes down: it reels, tumbles, and leaves smoke and embers behind. */
+  fall(x, now) {
+    const S = this.board.size, V = this.vfx, [a, b] = this.mid(x), f = x.y + this.board.ch * 0.33; x.dying = now; x.hp = 0; x.path = null; x.walk = null; x.clip = null;
+    if (x.boss) { const k = elementOf(this.boss); for (let i = 0; i < 5; i++) V.blast(a + Math.cos(i * 2.5) * S * 0.6, b + Math.sin(i * 2.5) * S * 0.45, S * 0.9, now + i * 190, k); V.blast(a, b, S * 2.2, now + 1020, k); V.shake(now + 1000, 15, 700); return; }
+    if (x.k === 's') { V.shards(a, b, S * 1.1, now, TONES.stone, 14); V.smoke(a, b + S * 0.2, S * 1.5, now + 80, TONES.fire, 10, 0.6); V.dust(a, f, S * 1.4, now + 260, 12); V.embers(a, b, S * 1.2, now + 60, TONES.fire, 10); return; }
+    const T = { fire: TONES.fire, frost: TONES.ice, lightning: TONES.storm, shadow: TONES.soul, nature: TONES.leaf }[D.UNITS[x.u]?.el] || TONES.fire; V.dust(x.x, f, S * 1.1, now + DYING * 0.6, 8); V.smoke(x.x, f - S * 0.12, S * 1.05, now + DYING * 0.5, T, 8, 0.5); V.embers(x.x, f - S * 0.1, S, now + DYING * 0.45, T, 12);
+  }
   pop(x, y, text, color, big = 1) { if (this.pops.length < 60) this.pops.push({ x: x + (Math.random() - 0.5) * 16, y, text, color, big, t0: performance.now() }); }
-  burst(team) { const [x, y] = this.board.basePos(team); for (let i = 0; i < 6; i++) this.fx.push({ x: x + (Math.random() - 0.5) * 80, y: y - Math.random() * 90, r: 40 + Math.random() * 40, t0: performance.now() + i * 130, kind: 'fire' }); }
+  burst(team) { const [x, y] = this.board.basePos(team), now = performance.now(); for (let i = 0; i < 6; i++) this.vfx.blast(x + (Math.random() - 0.5) * 80, y - Math.random() * 90, 45 + Math.random() * 40, now + i * 130, 'fire'); this.vfx.shake(now, 12, 900); }
   tag(t, cls = '') { const d = document.createElement('div'); d.className = `bt-ability ${cls}`; d.textContent = t; $('#bt-over', this.el).append(d); setTimeout(() => d.remove(), 1300); }
   banner(a, b = '', cls = '', ms = 1200) { const o = $('#bt-over', this.el); $('.bt-banner', o)?.remove(); o.insertAdjacentHTML('beforeend', `<div class="bt-banner ${cls}"><b>${esc(a)}</b><span>${esc(b)}</span></div>`); const n = o.lastElementChild; setTimeout(() => n.remove(), ms); }
 
@@ -90,10 +135,10 @@ export class BattleView {
     while (this.script.length && this.script[0][0] <= now) this.play(this.script.shift()[1], now);
     if (this.next && !this.script.length && now > this.until - 120) this.flush();
     for (const [id, e] of this.ents) {
-      if (e.path) { const q = Math.min(1, (now - e.t0) / e.dur), f = q * (e.path.length - 1), i = Math.min(e.path.length - 2, Math.floor(f)), k = f - i, [a, b] = [e.path[i], e.path[i + 1]]; e.x = a[0] + (b[0] - a[0]) * k; e.y = a[1] + (b[1] - a[1]) * k; e.walk = f; if (q >= 1) { e.path = null; e.walk = 0; } } else [e.x, e.y] = this.at(e);
-      e.lx = e.ly = e.rot = 0; if (e.lunge) { const q = (now - e.lunge.t0) / 300; if (q >= 1) e.lunge = null; else { const k = Math.sin(q * Math.PI); e.lx = e.lunge.x * k; e.ly = e.lunge.y * k; e.rot = k * 0.12; } }
-      e.flash = e.hit ? Math.max(0, 1 - (now - e.hit) / 190) * 0.85 : 0; const age = (now - (e.born || 0)) / 260; e.alpha = age < 1 ? Math.max(0.15, age) : 1;
-      if (e.dying) { const q = (now - e.dying) / 480; if (q >= 1) { this.ents.delete(id); continue; } e.alpha = 1 - q; e.rot = q * 0.9; e.ly = q * 8; }
+      e.fly = flies(e);
+      if (e.path) { const q = Math.min(1, (now - e.t0) / e.dur), f = q * (e.path.length - 1), i = Math.min(e.path.length - 2, Math.floor(f)), k = f - i, [a, b] = [e.path[i], e.path[i + 1]]; e.x = a[0] + (b[0] - a[0]) * k; e.y = a[1] + (b[1] - a[1]) * k; e.walk = f; const step = Math.floor(f * 2); if (step !== e.foot && !e.fly && !e.boss) this.vfx.dust(e.x, e.y + B.ch * 0.33, S, now, 4); e.foot = step; if (q >= 1) { e.path = null; e.walk = null; e.foot = 0; } } else if (!e.dying) { e.walk = null; [e.x, e.y] = this.at(e); }
+      if (e.dying && now - e.dying >= (e.boss ? BOSS_DYING : DYING)) { this.ents.delete(id); continue; }
+      e.po = pose(e, now, calm.matches);
     }
     const hi = [], sel = this.sel && this.ents.get(this.sel);
     if (this.mine && this.mode?.k === 'unit') for (let c = 0; c < D.COLS; c++) for (let r = 0; r < D.ROWS; r++) if (D.inZone(this.team, c) && !this.who(c, r)) hi.push([c, r, TEAM.ally]);
@@ -105,16 +150,17 @@ export class BattleView {
     if (sel?.k === 'u' && !acts && !this.mode) for (let c = 0; c < D.COLS; c++) for (let r = 0; r < D.ROWS; r++) if (D.cheb(sel, { c, r }) <= sel.rng && !(sel.c === c && sel.r === r)) hi.push([c, r, sel.t === this.team ? '#a9c8ff' : '#ffb3bb', '1f']);
     if (this.mine && !sel && !this.mode) for (const id of Object.keys(this.you.acts || {})) { const o = this.ents.get(+id); if (o) hi.push([o.c, o.r, '#ffe08a', '1f']); } // whoever can act
     if (sel && sel.u !== 'bridge') hi.push([sel.c, sel.r, '#ffe08a', '66']);
-    B.drawGround(t, this.next ? [] : this.st.marks, hi);
+    B.cam = this.vfx.offset(now); B.drawGround(t, this.next ? [] : this.st.marks, hi);
     const sk = this.shake ? Math.max(0, 1 - (now - this.shake.t0) / 400) : 0, flags = [this.m.bases[0]?.flag, this.m.bases[1]?.flag || this.m.players.find((p) => p.team === 1)?.flag];
     const far = B.tall ? 1 - this.team : 0; for (const k of [far, 1 - far]) B.drawBase(k, this.hpNow?.[k] != null ? { ...this.st.bases[k], hp: this.hpNow[k] } : this.st.bases[k], this.m.bases[k] && { ...this.m.bases[k] }, this.shake?.team === k ? sk : 0, t);
     for (const [team, color] of bases) B.glowBase(team, color, t);
     const list = [...this.ents.values()].sort((a, b) => a.y - b.y); for (const e of list) if (e.u === 'bridge') B.drawBridge(e, flags[e.t], t);
     for (const e of list) if (typeof e.gd === 'number') { const o = this.ents.get(e.gd); if (o) { g.strokeStyle = '#9fdcff'; g.lineWidth = 3; g.setLineDash([6, 6]); g.lineDashOffset = -t * 20; g.beginPath(); g.moveTo(e.x, e.y); g.lineTo(o.x, o.y); g.stroke(); g.setLineDash([]); } } // who is guarding whom
+    this.vfx.draw(g, now, true);
     for (const e of list) if (e.u !== 'bridge') B.drawEnt(e, t, { selected: e.id === this.sel, flag: flags[e.t] });
     for (const e of list) B.drawBar(e);
-    this.shots = this.shots.filter((p) => now - p.t0 < 270); for (const p of this.shots) drawShot(g, p, Math.min(1, (now - p.t0) / 260), S);
-    this.fx = this.fx.filter((f) => now - f.t0 < 480); for (const f of this.fx) { const q = (now - f.t0) / 480; if (q < 0) continue; const c = { fire: '255,140,50', ice: '170,230,255', soul: '200,150,255', void: '200,70,180', mud: '150,120,60', quake: '220,190,130' }[f.kind] || '255,200,120', G = g.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r * (0.4 + q * 0.6)); G.addColorStop(0, `rgba(255,255,240,${1 - q})`); G.addColorStop(0.35, `rgba(${c},${0.85 * (1 - q)})`); G.addColorStop(1, `rgba(${c},0)`); g.fillStyle = G; g.beginPath(); g.arc(f.x, f.y, f.r, 0, 7); g.fill(); g.strokeStyle = `rgba(${c},${1 - q})`; g.lineWidth = 4 * (1 - q); g.beginPath(); g.ellipse(f.x, f.y, f.r * q, f.r * q * 0.6, 0, 0, 7); g.stroke(); }
+    this.shots = this.shots.filter((p) => now - p.t0 < p.ms); for (const p of this.shots) if (now >= p.t0) drawShot(g, p, (now - p.t0) / p.ms, S * (p.big ? 1.6 : 1), now);
+    this.vfx.draw(g, now, false);
     B.drawWeather(t);
     this.pops = this.pops.filter((p) => now - p.t0 < 950); g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'; for (const p of this.pops) { const q = (now - p.t0) / 950; g.globalAlpha = q > 0.7 ? (1 - q) / 0.3 : 1; g.font = `800 ${Math.round(Math.max(17, S * 0.27) * p.big * (q < 0.12 ? 0.7 + q * 4 : 1.180))}px Grenze,Georgia,serif`; g.strokeStyle = '#14101a'; g.lineWidth = 5; const y = Math.max(16, p.y - q * S * 0.5); g.strokeText(p.text, p.x, y); g.fillStyle = p.color; g.fillText(p.text, p.x, y); } g.globalAlpha = 1;
     const left = Math.max(0, Math.ceil((this.until - now) / 1000)), ck = $('#bt-clock', this.el), txt = this.phase.phase === 'plan' && this.phase.seat >= 0 ? `${left}s` : ''; if (ck.textContent !== txt) { ck.textContent = txt; ck.classList.toggle('low', left <= 8); if (this.mine && left <= 5 && left > 0) sfx('tick'); }

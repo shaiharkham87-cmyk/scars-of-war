@@ -1,7 +1,7 @@
 // Matchmaking, wagers, war declarations, and turn-based battle rooms.
 import * as D from '../public/shared/data.js';
 import { Tactics, BOSS } from './tactics.js';
-import { makeAI, plan } from './tacai.js';
+import { makeAI, makeHorde, plan } from './tacai.js';
 import { data, newId, saveSoon } from './db.js';
 import { GameError, settleBattle } from './game.js';
 import * as AL from './alliances.js';
@@ -46,7 +46,7 @@ function readStake(p, w, { war = false } = {}) {
   if (p.mats[w.mat] < amount) fail(`You do not have ${amount} ${D.MAT_NAMES[w.mat]}`);
   return { type, amount, mat: w.mat };
 }
-const sameKind = (a, b) => a.type === b.type && a.mat === b.mat && (a.type === 'land' ? Math.abs(a.amount - b.amount) <= 1 : D.similar(a.amount, b.amount));
+const sameKind = (a, b) => a.type === b.type && a.mat === b.mat && D.similar(a.amount, b.amount);
 const covers = (p, s) => (s.type === 'gems' ? p.earnedGems >= s.amount : s.type === 'mats' ? p.mats[s.mat] >= s.amount : true);
 const move = (p, s, n) => { if (!['gems', 'mats'].includes(s.type)) return; const k = s.type === 'gems' ? 'gems' : s.mat; if (n < 0) WO.spend(p, k, -n); else if (k === 'gems') p.earnedGems += n; else p.mats[k] += n; };
 /** Take both stakes off the table up front so nobody can spend them mid-battle. */
@@ -78,20 +78,22 @@ const fieldBase = (e) => { const max = WO.maxHp(e), ruin = e.base.destroyed; ret
 /**
  * teams: [[pid...], [pid...]]. Empty seats are filled by AI up to `size` per team.
  * foe: optional { empire, player } describing an AI-defended empire.
+ * wild: the other side is the Wild Horde, beasts only, fighting for unclaimed land.
  */
-function launch({ kind, teams, size = 1, boss = null, difficulty = 'normal', stake = { type: 'friendly', amount: 0 }, target = null, foe = null, attacker = null, defender = null, struck = null }) {
+function launch({ kind, teams, size = 1, boss = null, difficulty = 'normal', stake = { type: 'friendly', amount: 0 }, target = null, foe = null, attacker = null, defender = null, struck = null, wild = false }) {
   const now = Date.now(), lead = P(teams[0][0]), all = teams.flat().map(P), lvl = avg(all.map(deckLevel)), fac = Math.max(1, Math.round(avg(all.map(facLevel))));
   const hosts = [], players = [], bases = [];
   for (const team of boss ? [0] : [0, 1]) {
     const hp = teams[team]?.[0] ? P(teams[team][0]) : null, e = team === 1 && foe ? foe : hp ? WO.empireOf(hp) : null, { tier, lvl: step } = (e || WO.empireOf(lead)).base, fort = D.fortLevel({ tier, lvl: step });
     hosts.push(e && !e.ai ? e.id : null);
     if (team === 1 && defender) hosts[1] = defender;
-    bases.push(e ? fieldBase(e) : { tier, lvl: step, max: D.fortMax(fort, fac), hp: D.fortMax(fort, fac), castle: null, flag: null, name: null });
+    bases.push(e ? fieldBase(e) : { tier, lvl: step, max: D.fortMax(fort, fac), hp: D.fortMax(fort, fac), castle: null, flag: null, name: wild && team ? 'Wild Horde' : null, den: wild && team === 1 });
     for (const pid of teams[team] || []) players.push(human(P(pid), team));
     const mine = () => players.filter((x) => x.team === team).length;
     while (mine() < size) {
       const owner = team === 1 && foe?.owner && mine() === 0 ? P(foe.owner) : null;
       if (owner) { players.push({ ...human(owner, 1), pid: null, stands: owner.pid, flag: WO.flagRef(foe) }); continue; } // the absent owner's real army, led by AI
+      if (wild && team === 1) { players.push(makeHorde({ team, level: lvl, land: stake.amount, fort, facility: fac })); continue; }
       const flag = team === 1 && foe ? WO.flagRef(foe) : null;
       players.push(makeAI({ team, level: foe?.ai && team === 1 ? Math.max(1, WO.levelOf(foe) * 0.6) : boss ? Math.max(lvl, D.bossById(boss).rec * 0.8) : lvl, facility: fac, fort, difficulty: team === 1 ? difficulty : 'normal', flag, name: team === 1 && foe?.ai && mine() === 0 ? `Warlord of ${foe.name}` : undefined }));
     }
@@ -105,7 +107,7 @@ function launch({ kind, teams, size = 1, boss = null, difficulty = 'normal', sta
   if (boss) bases.push(null);
   const weather = D.weatherOf(now), sim = new Tactics({ players, bases, boss, weather, mode: boss ? 'boss' : size > 1 ? '2v2' : '1v1', bossHpMul: boss && size > 1 ? D.COOP_BOSS_HP : 1 });
   const room = {
-    id: newId('r_'), kind, boss, difficulty, target, stake, sim, size, hosts, fought, attacker, defender, weather, human: teams.flat().length > 1, foe: foe?.id || null,
+    id: newId('r_'), kind, wild, boss, difficulty, target, stake, sim, size, hosts, fought, attacker, defender, weather, human: teams.flat().length > 1, foe: foe?.id || null,
     seats: players.map((p) => ({ pid: p.pid, lostAt: p.pid && !H.online.has(p.pid) ? now : 0, left: !p.pid })), phase: 'countdown', until: now + (kind === 'war' ? WAR_COUNTDOWN : COUNTDOWN),
   };
   rooms.set(room.id, room);
@@ -116,11 +118,11 @@ function announce(room) { for (const s of room.seats) if (s.pid && !s.left) { H.
 function sendStart(room, pid) {
   const sim = room.sim, seat = room.seats.findIndex((s) => s.pid === pid), me = sim.players[seat];
   H.send(pid, {
-    t: 'match_start', room: room.id, kind: room.kind, mode: sim.mode, boss: room.boss, seat, team: me.team, weather: room.weather.id, difficulty: room.difficulty, stake: room.stake, human: room.human,
+    t: 'match_start', room: room.id, kind: room.kind, wild: room.wild, mode: sim.mode, boss: room.boss, seat, team: me.team, weather: room.weather.id, difficulty: room.difficulty, stake: room.stake, human: room.human,
     target: room.target ? { name: room.target.name } : null, war: room.kind === 'war' ? { attacker: WO.empire(room.attacker)?.name, defender: WO.empire(room.defender || room.foe)?.name, defending: me.team === 1 } : null,
     startsIn: room.phase === 'countdown' ? Math.max(0, room.until - Date.now()) : 0, phase: phaseMsg(room),
     players: sim.players.map((p, i) => ({ seat: i, name: p.name, team: p.team, ai: !p.pid, pid: p.pid, flag: p.flag })),
-    bases: sim.bases.map((b) => b && { tier: b.tier, lvl: b.lvl, castle: b.castle, flag: b.flag, name: b.name, ruin: !!b.ruin, land: b.land || null }), fort: me.fort, deck: me.deck, levels: me.levels, perks: me.perkInfo, st: sim.state(), you: sim.you(seat),
+    bases: sim.bases.map((b) => b && { tier: b.tier, lvl: b.lvl, castle: b.castle, flag: b.flag, name: b.name, ruin: !!b.ruin, den: !!b.den, land: b.land || null }), fort: me.fort, deck: me.deck, levels: me.levels, perks: me.perkInfo, st: sim.state(), you: sim.you(seat),
   });
 }
 
@@ -180,7 +182,7 @@ function settle(room) {
     if (winner === -1) for (const pid of room.paid || []) move(P(pid), stake, stake.amount);
     else if (stake.type === 'land') {
       const w = emp[winner], l = emp[1 - winner];
-      if (w) land = l ? WO.takeLand(l, w, stake.amount, room.fought[1 - winner]) : WO.claimNear(w, stake.amount); // beating an AI commander opens neutral frontier
+      if (w) land = l ? WO.takeLand(l, w, stake.amount, room.fought[1 - winner]) : WO.claimNear(w, stake.amount); // beating the Wild Horde opens neutral frontier
       else if (l) land = WO.takeLand(l, WO.nearestWarlord(l), stake.amount, room.fought[1 - winner]);
       map = true;
     } else if (payee[winner]) move(payee[winner], stake, stake.amount * 2);
@@ -237,6 +239,8 @@ function start(list) {
   else room = strike(pids, 2);
   if (room) announce(room);
 }
+/** A land wager is for unclaimed land. Nobody is searched for: the beasts that live there fight at once. */
+const hunt = (p, stake) => launch({ kind: 'duel', teams: [[p.pid], []], stake, wild: true });
 function strike(pids, size) {
   const a = AL.of(P(pids[0])), t = a?.target, e = t && WO.empire(t.id);
   if (t && e && !WO.borders(P(pids[0]), e.id)) fail("Not bordering your or your allies' land");
@@ -328,7 +332,7 @@ export const actions = {
   queue(p, { mode, boss, wager }) {
     idle(p);
     let key, stake = { type: 'friendly', amount: 0 };
-    if (mode === '1v1') { key = 'duel'; stake = readStake(p, wager); } else if (mode === '2v2') key = 'allied';
+    if (mode === '1v1') { key = 'duel'; stake = readStake(p, wager); if (stake.type === 'land') return announce(hunt(p, stake)); } else if (mode === '2v2') key = 'allied';
     else if (mode === 'boss') key = 'boss:' + validBoss(boss);
     else if (mode === 'strike') { const a = AL.of(p) || fail('Join an alliance first'); if (!a.target) fail('Your alliance has no target yet'); key = 'strike:' + a.id; } else fail('Unknown mode');
     dequeue(p.pid);

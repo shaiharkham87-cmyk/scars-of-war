@@ -1,7 +1,7 @@
 // App-shell cache. Network first, so players always get the newest build; cache is the fallback.
-const CACHE = 'oathmarch-v11';
+const CACHE = 'oathmarch-v12';
 const SHELL = ['/', '/manifest.json', '/css/style.css', '/shared/data.js', '/shared/worldgen.js', '/shared/territory.js', '/icons/icon-192.png', '/icons/icon-512.png', '/assets/fonts/grenze-700.woff2', '/assets/ui/backdrop.webp', '/assets/ui/steel.png',
-  ...['main', 'net', 'ui', 'dom', 'icons', 'screens', 'fort', 'territory', 'outpost', 'battle', 'board', 'art', 'bases', 'flags', 'weather', 'globe', 'worldmap', 'terrain', 'atlas', 'chat', 'audio', 'show', 'opening', 'embers'].map((f) => `/js/${f}.js`)];
+  ...['main', 'net', 'ui', 'dom', 'icons', 'screens', 'fort', 'territory', 'outpost', 'battle', 'board', 'anim', 'vfx', 'art', 'bases', 'flags', 'weather', 'globe', 'worldmap', 'terrain', 'atlas', 'chat', 'audio', 'show', 'opening', 'embers'].map((f) => `/js/${f}.js`)];
 
 // Painted art. Fetched after the shell, so one slow or missing picture never blocks an update. Soldiers are cached as they appear.
 const ART = [...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].flatMap((t) => [`bases/tier${t}.webp`, `bases/keep${t}.webp`]), ...['impact', 'impact_heavy', 'tag_drop', 'slash', 'whoosh', 'menu_theme'].map((f) => `audio/${f}.mp3`), 'maps/battle_arena.webp', 'ui/pack_chest.png', 'ui/season_crown.png',

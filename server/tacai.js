@@ -24,6 +24,12 @@ export function makeAI({ team, level = 1, difficulty = 'normal', facility = 1, t
   return { pid: null, name: name || pick(NAMES), team, deck: cards, levels: Object.fromEntries(cards.map((c) => [c, lvl])), forge: facility, spire: 1, walls: facility, slots: D.fort(fort).slots, fort, skins: skins || {}, cpMul: d.cp, crafts: d.crafts, difficulty, flag: flag || { name: 'Free Company', v: 0, c1: pick(D.FLAG_COLORS.slice(0, 8)), c2: pick(['#f4efe2', '#171b24']), p: pick(D.FLAG_PATTERNS), e: pick(D.FLAG_EMBLEMS.slice(0, 8)) } };
 }
 
+/** The Wild Horde: every beast and not one person. It crafts nothing, and its strength follows the player's deck and the land at stake. */
+export function makeHorde({ team, level, land, fort, facility = 1 }) {
+  const w = D.wildHorde(level, land), ai = makeAI({ team, level: w.level, fort, facility, deck: [...D.MONSTERS], name: 'Wild Horde', flag: { name: 'Untamed Beasts', v: 0, c1: '#2f8f5b', c2: '#14181f', p: 'diagonal', e: 'wolf' } });
+  return { ...ai, levels: Object.fromEntries(D.MONSTERS.map((id) => [id, w.level])), cpMul: w.cp, crafts: 0 };
+}
+
 /* What an action is worth. Everything is measured in the same coin: a soldier is worth 100 per Command Point it cost. */
 const worth = (e) => (e.k === 's' ? 220 + D.STRUCTURES[e.kind].hp / 20 : Math.max(1, D.UNITS[e.unit]?.cost || 1) * 100);
 const ready = (sim, e) => { const u = D.UNITS[e.unit]; return e.atk * sim.form(e).mul * (1 + e.grow) * D.drums(sim.round) * (u.count > 1 ? Math.ceil((e.hp / e.max) * u.count) / u.count : 1) * (e.first ? u.firstStrike : 1); };

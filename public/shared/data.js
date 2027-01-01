@@ -277,7 +277,32 @@ const TOKEN_LIST = [
   token('voidspawn', 'Voidspawn', { art: 'rimewing', tint: '#c0408f', hp: 380, dmg: 96, int: 1.1, spd: 1.5, rng: 0.7, fly: true, targets: 'all' }),
 ];
 
-export const UNITS = Object.fromEntries([...UNIT_LIST, ...TOKEN_LIST].map((u) => [u.id, u]));
+// Wild beasts. They hold unclaimed land and only ever fight for the Wild Horde: never in packs, rosters, perks, or a player's deck.
+const monster = (id, name, role, rarity, cost, el, blurb, s) => ({ ...unit(id, name, role, rarity, cost, { type: 'monster' }, blurb, s), el, monster: true });
+const MONSTER_LIST = [
+  monster('thornbeast', 'Thornbeast', 'Tank', 'rare', 5, 'nature', 'The briar grew teeth, then an appetite.',
+    { hp: 2250, dmg: 104, int: 1.5, spd: 1.1, rng: 0.9, thorns: 0.2, size: 0.8 }),
+  monster('cragwurm', 'Cragwurm', 'Fighter', 'rare', 5, 'fire', 'The hill was asleep. Now it is hungry.',
+    { hp: 1420, dmg: 176, int: 1.4, spd: 1.2, rng: 1, splash: 1.3, size: 0.75, left: true }),
+  monster('ashdrake', 'Ashdrake', 'Ranged', 'rare', 5, 'fire', 'Every scorched field was its dinner table.',
+    { hp: 720, dmg: 128, int: 1.3, spd: 1.4, rng: 4.6, fly: true, targets: 'all', proj: 'fire', size: 0.7 }),
+  monster('mirefang', 'Mirefang', 'Swarm', 'common', 3, 'water', 'You hear the reeds move. Then you do not.',
+    { hp: 640, dmg: 92, int: 0.95, spd: 2, rng: 0.7, size: 0.5, left: true }),
+  monster('galehawk', 'Galehawk', 'Flying', 'rare', 4, 'lightning', 'It carries its own weather.',
+    { hp: 760, dmg: 122, int: 1.1, spd: 2, rng: 0.9, fly: true, targets: 'all', size: 0.6 }),
+  monster('stonegolem', 'Stonegolem', 'Tank', 'epic', 6, null, 'A landslide that learned to stand up.',
+    { hp: 2900, dmg: 190, int: 1.9, spd: 0.85, rng: 1, size: 0.95 }),
+];
+export const MONSTERS = MONSTER_LIST.map((u) => u.id);
+/** The beasts that guard the den itself, where a player's fort would post its garrison. */
+export const DEN_GUARDS = ['stonegolem', 'mirefang', 'thornbeast'];
+/**
+ * The Wild Horde grows with the player's deck and with every territory at stake. Against young decks the beasts are
+ * whelps, a little below the deck's level, and they catch up by level 11. Nothing is rounded, so it never jumps.
+ */
+export const wildHorde = (deckLvl, land) => { const l = Math.max(1, deckLvl); return { level: l - Math.max(0, 11 - l) * 0.2 + (land - 1) * 0.6, cp: 0.86 + 0.03 * (land - 1) }; };
+
+export const UNITS = Object.fromEntries([...UNIT_LIST, ...TOKEN_LIST, ...MONSTER_LIST].map((u) => [u.id, u]));
 export const ROSTER = UNIT_LIST.map((u) => u.id);
 export const STARTERS = UNIT_LIST.filter((u) => u.src.type === 'start').map((u) => u.id);
 export const packPool = (rarity) =>
@@ -909,10 +934,10 @@ export const bossById = (id) => (Object.hasOwn(BOSSES, String(id)) ? BOSSES[id] 
 /* ---------------------------------------------------------------- wagers */
 export const WAGERS = {
   friendly: { name: 'Friendly', amounts: [0], desc: 'Nothing at stake. Base damage still counts.' },
-  land:     { name: 'Land', amounts: [1, 2, 3], desc: 'Winner takes map territories from the loser.' },
+  land:     { name: 'Land', amounts: [1, 2, 3], desc: 'Winner takes map territories from the loser.', hunt: 'Fight wild beasts for unclaimed land.' },
   gems:     { name: 'Earned Gems', amounts: [5, 10, 25, 50, 100, 250], desc: 'Only earned gems can be wagered.' },
   mats:     { name: 'Materials', amounts: [25, 50, 100, 250, 500, 1000], desc: 'Stake Wood, Stone, Iron, or Food.' },
 };
-export const AI_STAKE_CAP = { land: 3, gems: 50, mats: 250 }; // the most an AI commander will put up
+export const AI_STAKE_CAP = { gems: 50, mats: 250 }; // the most an AI commander will put up
 export const WAR_SHIELD_MS = 10 * 60000;
 export const similar = (a, b) => Math.max(a, b) <= Math.max(Math.min(a, b) * 2, 1) ;

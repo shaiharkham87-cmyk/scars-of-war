@@ -12,7 +12,8 @@ import * as W from '../public/shared/worldgen.js';
 import * as R from '../public/shared/territory.js';
 import * as G from '../server/globe.js';
 import { Tactics, BOSS } from '../server/tactics.js';
-import { makeAI, plan, playOut } from '../server/tacai.js';
+import { makeAI, makeHorde, plan, playOut } from '../server/tacai.js';
+import * as A from '../public/js/anim.js';
 import { seedDB } from './seed.js';
 import { censor, nameBlocked, loadWords } from '../server/db.js';
 
@@ -129,9 +130,8 @@ const rules = async () => {
     await Promise.all([ann.until((p) => p.earnedGems === 60, 'stake held'), ben.until((p) => p.earnedGems === 40, 'stake held')]); await ben.act('surrender'); const [e, l] = await Promise.all([ann.wait('match_end'), ben.wait('match_end')]); assert.ok(e.win && !l.win && e.result.stake.won); await sleep(60);
     assert.equal(ann.profile.earnedGems, 140 + (e.result.reward.gems || 0)); assert.equal(ben.profile.earnedGems, 40 + (l.result.reward.gems || 0)); assert.equal(ann.profile.boughtGems, 5000);
   });
-  await check('3. Wagers: land and materials change hands, and Play Now answers with an AI commander', async () => {
-    for (const c of [cy, dot, eli]) { await c.act('queue_cancel'); c.mark(); } const land = (c) => c.profile.flag.tiles, a0 = land(eli), b0 = land(flo), w = { mode: '1v1', wager: { type: 'land', amount: 2 } };
-    await eli.act('queue', w); await flo.act('queue', w); await Promise.all([eli, flo].map((c) => c.wait('match_start'))); await flo.act('surrender'); const e = await eli.wait('match_end'); assert.equal(e.result.stake.land.length, 2); await Promise.all([eli.until((p) => p.flag.tiles === a0 + 2, 'land gained'), flo.until((p) => p.flag.tiles === b0 - 2, 'land lost')]); const m = await flo.act('map'); for (const t of e.result.stake.land) assert.equal(m.tiles[t], eli.profile.flag.id); assert.equal(m.tiles[flo.profile.flag.home], flo.profile.flag.id);
+  await check('3. Wagers: materials change hands, and Play Now answers with an AI commander', async () => {
+    for (const c of [cy, dot, eli]) { await c.act('queue_cancel'); c.mark(); }
     dot.mark(); await dot.act('queue', { mode: '1v1', wager: { type: 'mats', mat: 'wood', amount: 100 } }); await dot.act('queue_now'); const s = await dot.wait('match_start'); assert.ok(s.players[1].ai && s.players[1].flag.c1); assert.equal(s.stake.amount, 100); await dot.act('surrender'); const d = await dot.wait('match_end'); await sleep(60); assert.equal(dot.profile.mats.wood, 400 + (d.result.reward.wood || 0));
   });
   await check('4. Repairs: a destroyed base blocks wagers, costs more to rebuild at higher levels, and any gems can pay', async () => {
@@ -778,11 +778,67 @@ const warlevels = async () => {
   await halt(S);
 };
 
+/* ------------------------------------------------- 18. the Wild Horde */
+const hunt = async () => {
+  const beast = (u) => !!D.UNITS[u]?.monster, LAND = (amount) => ({ mode: '1v1', wager: { type: 'land', amount } });
+  await check('18. Wild Horde: six beasts exist only as monsters, never in packs, rosters, perks, or ordinary AI decks', async () => {
+    assert.deepEqual([...D.MONSTERS].sort(), ['ashdrake', 'cragwurm', 'galehawk', 'mirefang', 'stonegolem', 'thornbeast']); assert.equal(D.ROSTER.length, 75); assert.ok(D.ROSTER.every((u) => !beast(u))); assert.ok(D.STARTERS.every((u) => !beast(u)));
+    for (const r of D.RARITY_KEYS) assert.ok(D.packPool(r).length && D.packPool(r).every((u) => !beast(u)), r);
+    for (const m of D.MONSTERS) { const u = D.UNITS[m], b = fs.readFileSync(path.join(ROOT, 'public/assets/monsters', m + '.png')); assert.ok(u.monster && !u.token && !D.PERKS[m] && u.hp > 0 && u.dmg > 0, m); assert.equal(b.toString('latin1', 1, 4), 'PNG'); assert.equal(b[25], 6, m + ' is transparent'); }
+    assert.ok(D.UNITS.ashdrake.fly && D.UNITS.galehawk.fly && D.UNITS.ashdrake.proj === 'fire'); assert.ok([1, 5, 10, 15].every((l) => Array.from({ length: 20 }, () => makeAI({ team: 1, level: l })).every((p) => p.deck.every((u) => !beast(u))))); assert.ok(D.GUARDS.every((u) => !beast(u)) && D.DEN_GUARDS.every(beast));
+  });
+  await check('18. Wild Horde: it grows smoothly with the deck level and with the land at stake', async () => {
+    const pow = (l, n) => { const h = makeHorde({ team: 1, level: l, land: n, fort: 1 }); assert.ok(h.deck.length && h.deck.every(beast)); assert.equal(h.crafts, 0); return D.MONSTERS.reduce((a, m) => a + D.unitStats(m, h.levels[m]).hp, 0) * h.cpMul; };
+    for (const n of [1, 2, 3]) for (let l = 1; l < 15; l += 0.5) { const k = pow(l + 0.5, n) / pow(l, n); assert.ok(k > 1.02 && k < 1.07, `level ${l}: ${k}`); } for (const l of [1, 8, 15]) assert.ok(pow(l, 1) < pow(l, 2) && pow(l, 2) < pow(l, 3));
+    const fort = 50, base = () => ({ tier: 10, lvl: 5, max: D.fortMax(fort), hp: D.fortMax(fort) }), s = new Tactics({ players: [makeAI({ team: 0, level: 15, fort }), makeHorde({ team: 1, level: 15, land: 3, fort })], bases: [base(), { ...base(), den: true }], weather: D.WEATHER[0] }); s.nextTurn();
+    assert.ok(s.units(1).length && s.units(1).every((e) => beast(e.unit)), 'even the highest fort is guarded by beasts'); assert.ok(s.units(0).every((e) => !beast(e.unit))); assert.ok(s.bases[1].def.every((g) => g.proj === 'stone') && s.bases[0].def.some((g) => g.proj !== 'stone'), 'a den throws boulders, a fort keeps its guns'); playOut(s); assert.ok(s.over);
+    const met = new Set(); for (let i = 0; i < 24; i++) { const b = () => ({ tier: 2, lvl: 1, max: D.baseMax(2), hp: D.baseMax(2) }), x = new Tactics({ players: [makeAI({ team: 0, level: 5, tier: 2 }), makeHorde({ team: 1, level: 5, land: 1, fort: 6 })], bases: [b(), { ...b(), den: true }], weather: D.WEATHER[i % 7], seed: i }), born = x.born.bind(x); x.born = (e) => { if (e.team === 1) met.add(e.unit || e.kind); return born(e); }; playOut(x); } assert.deepEqual([...met].sort(), [...D.MONSTERS].sort(), 'all six take the field, and nothing else does');
+  });
+  const elite = { ...strong, lvl: 2, army: Object.fromEntries(D.ROSTER.map((u) => [u, 900])), deck: ['vowblade', 'reedbow', 'duskblade', 'emberacolyte', 'gatewarden', 'dawnwing'], fac: { forge: 1, spire: 20, walls: 1 }, tier: 4, xp: 9000, land: 6, mats: mats(90000) };
+  const S = await boot(PORT + 40, 'hunt', { FAST_BATTLE: '1' }, { Ada: { ...elite, flag: 'Ada Flag' }, Bo: { ...strong, flag: 'Bo Flag', land: 3, mats: mats(500) }, Cid: { flag: 'Cid Flag', land: 0 }, Dee: { flag: 'Dee Flag', land: 3, earnedGems: 100 } }), [a, b, c, d] = await Promise.all(['Ada', 'Bo', 'Cid', 'Dee'].map(S.as)), owned = async (x) => { const m = await x.act('map'); return Object.keys(m.tiles).filter((k) => m.tiles[k] === x.profile.flag.id); };
+  await check('18. Wager Land: starts at once without a queue, even with two players asking, against beasts alone', async () => {
+    await a.no('queue', LAND(4), /1 to 3/); await c.no('queue', LAND(1), /do not hold that much land/);
+    const t = Date.now(); await Promise.all([a.act('queue', LAND(1)), b.act('queue', LAND(1))]); const [x, y] = await Promise.all([a.wait('match_start'), b.wait('match_start')]); assert.ok(Date.now() - t < 1000, `took ${Date.now() - t}ms`); assert.notEqual(x.room, y.room, 'they are not paired with each other');
+    for (const [p, m] of [[a, x], [b, y]]) { assert.ok(!p.log.some((z) => z.t === 'queue'), 'never queued'); assert.ok(m.wild && m.players[1].ai && m.players[1].name === 'Wild Horde' && m.bases[1].den && !m.human); assert.deepEqual([m.stake.type, m.stake.amount], ['land', 1]); await assert.rejects(p.act('queue_now'), /not searching/); }
+  });
+  await check('18. Wager Land: losing costs exactly the stake and never the home tile', async () => {
+    const before = await owned(b), home = b.profile.flag.home; await b.act('surrender'); let e = await b.wait('match_end'); assert.ok(!e.win && e.result.stake.land.length === 1); let now = await owned(b); assert.equal(now.length, before.length - 1); assert.ok(now.includes(home));
+    b.mark(); await b.until((p) => p.flag.tiles === now.length, 'land updated'); await b.act('queue', LAND(now.length - 1)); await b.wait('match_start'); await b.act('surrender'); e = await b.wait('match_end'); now = await owned(b); assert.deepEqual(now, [home]); b.mark(); await b.no('queue', LAND(1), /do not hold that much land/);
+  });
+  await check('18. Wager Land: every foe that takes the field is a beast, and a win claims the staked unclaimed land', async () => {
+    const seen = new Set(); let won = null, games = 0;
+    for (const n of [1, 3, 2, 1, 3, 2, 1, 1]) {
+      if (games) { const b = a.profile.flag.base; if (b.hp < b.max) { await a.act('base_repair', { part: 'all', pay: 'mats' }); await a.until((p) => p.flag.base.hp === p.flag.base.max, 'repaired'); } a.mark(); await a.act('queue', LAND(n)); } const stake = games ? n : 1, before = await owned(a), map = (await a.act('map')).tiles, e = await a.play(); games++; if (process.env.HUNT_LOG) console.log('   hunt', stake, e.win, e.rounds, e.reason);
+      for (const m of a.log) { for (const u of m.st?.ents || []) if (u.t === 1 && u.k === 'u') seen.add(u.u); assert.ok(!(m.st?.ents || []).some((u) => u.t === 1 && u.k === 's'), 'beasts build nothing'); }
+      const after = await owned(a), got = after.filter((k) => !before.includes(k)); if (e.win) { assert.equal(got.length, stake); assert.deepEqual([...e.result.stake.land].sort(), got.sort()); assert.ok(got.every((k) => !map[k]), 'it was nobody\'s land'); assert.ok(e.result.stake.won); won = Math.max(won || 0, stake); if (won > 1) break; } else if (!e.draw) assert.equal(after.length, before.length - stake);
+      await a.until((p) => p.flag.tiles === after.length, 'land updated');
+    }
+    assert.ok(won, `a strong army beats the horde within ${games} battles`); assert.ok(seen.size); for (const u of seen) assert.ok(beast(u), u);
+    assert.ok(Object.keys(a.profile.units).every((u) => !beast(u)) && Object.keys(a.profile.army).every((u) => !beast(u))); a.mark(); await a.no('setDeck', { deck: ['thornbeast', ...a.profile.deck.slice(1)] }, /locked/);
+  });
+  await check('18. Other wagers still search: gems and friendly matches queue and pair people as before', async () => {
+    d.mark(); a.mark(); await d.act('queue', { mode: '1v1', wager: { type: 'gems', amount: 10 } }); await d.wait('queue'); await sleep(250); assert.ok(!d.log.some((m) => m.t === 'match_start')); d.mark(); await d.act('queue', { mode: '1v1', wager: { type: 'friendly' } }); await d.wait('queue'); await a.act('queue', { mode: '1v1', wager: { type: 'friendly' } });
+    const [x, y] = await Promise.all([d.wait('match_start'), a.wait('match_start')]); assert.equal(x.room, y.room); assert.ok(!x.wild && x.human && !x.bases.some((q) => q.den)); await d.act('surrender'); await a.wait('match_end');
+    d.mark(); await d.act('queue', { mode: '1v1', wager: { type: 'gems', amount: 10 } }); await d.act('queue_now'); const z = await d.wait('match_start'); assert.ok(!z.wild && z.players[1].ai); await d.act('surrender'); await d.wait('match_end');
+    d.mark(); await d.act('queue', { mode: '1v1', wager: { type: 'gems', amount: 10 } }); await d.wait('queue'); await d.act('queue', LAND(1)); assert.ok((await d.wait('match_start')).wild, 'a land wager replaces a search that was running'); await d.act('surrender'); await d.wait('match_end'); await sleep(150); assert.ok(!d.log.slice(d.log.findLastIndex((m) => m.t === 'match_end')).some((m) => m.t === 'queue'), 'and the search is gone');
+  });
+  for (const x of [a, b, c, d]) x.close(); await halt(S);
+};
+const moves = () => check('19. Animation: poses breathe, stride, strike on time, flinch, and fall, for soldiers, beasts, and bosses', async () => {
+  const at = (e, now) => A.pose({ id: 3, k: 'u', born: -1e5, ...e }, now), fine = (p) => { for (const [k, v] of Object.entries({ ...p, ...p.bend, bend: 0 })) assert.ok(Number.isFinite(v), k); return p; };
+  const breaths = Array.from({ length: 60 }, (_, i) => fine(at({}, i * 50)).bend.breath); assert.ok(Math.max(...breaths) > 0.02 && Math.min(...breaths) < -0.02); assert.notEqual(at({ id: 1 }, 500).bend.breath, at({ id: 2 }, 500).bend.breath, 'never in step');
+  assert.ok(Array.from({ length: 60 }, (_, i) => at({ fly: true }, i * 50)).every((p) => p.lift > 0.15 && p.bend.flap > 0), 'flyers hover'); const hops = Array.from({ length: 21 }, (_, i) => fine(at({ walk: i / 20 }, 500))); assert.ok(Math.max(...hops.map((p) => p.lift)) > 0.08 && hops.every((p) => p.rot > 0)); assert.ok(hops[0].lift < 0.01);
+  const swing = (ms) => fine(at({ clip: { kind: 'melee', x: 1, y: 0, t0: 0 } }, ms)).x; assert.ok(swing(120) < -0.1, 'pulls back first'); assert.ok(swing(A.MELEE_HIT) > 0.4, 'the lunge arrives with the blow'); assert.equal(swing(2000), 0); assert.ok(fine(at({ clip: { kind: 'ranged', x: 1, y: 0, t0: 0 } }, A.RELEASE + 20)).x < -0.05, 'recoil'); for (const kind of ['cast', 'heal', 'special']) assert.ok(fine(at({ clip: { kind, x: 0, y: 0, t0: 0 } }, 300)).glow > 0.5, kind);
+  const f = fine(at({ hit: 1, hitX: 1, hitY: 0 }, 20)), r = at({ hit: 1, hitX: 1, hitY: 0 }, 130); assert.ok(f.flash > 0.5 && f.x > 0.05 && r.flash === 0 && r.hurt > 0.2, 'white, then red'); for (const boss of [0, 1]) { const T = boss ? A.BOSS_DYING : A.DYING, go = (q) => fine(at({ boss, dying: 1, hitX: 1, hitY: 0 }, 1 + T * q)); assert.ok(go(0.1).alpha === 1 && go(0.55).alpha === 1 && Math.abs(go(0.7).rot) > 1 && go(1).alpha === 0, 'it collapses before it fades'); }
+  assert.equal(A.pose({ id: 3, k: 'u', born: -1e5 }, 500, true).bend, null, 'calm for players who ask for less motion');
+  assert.deepEqual([A.styleOf('vowblade', null), A.styleOf('reedbow', 'arrow'), A.styleOf('emberacolyte', 'fire'), A.styleOf('ashdrake', 'fire'), A.styleOf('mirefang', null)], ['melee', 'ranged', 'cast', 'ranged', 'melee']);
+});
+
 let code = 0;
 console.log('Scars Of War verification');
 // Every group has its own server and data folder, so they run side by side. Name some groups to run only those: node test/verify.js world setup
 const only = process.argv.slice(2);
-for (const r of await Promise.allSettled([content, setup, rules, war, engine, chess, battle, seasons, terrain, world, filter, chat, shop, stripe, saves, migrate, timing, allies, dev, slots, perks, forts, roster, territories, landwar, bordering, warlevels].filter((f) => !only.length || only.includes(f.name)).map((f) => f()))) if (r.status === 'rejected') { code = 1; console.error('\nFAILED', r.reason.stack || r.reason); }
+for (const r of await Promise.allSettled([content, setup, rules, war, engine, chess, battle, seasons, terrain, world, filter, chat, shop, stripe, saves, migrate, timing, allies, dev, slots, perks, forts, roster, territories, landwar, bordering, warlevels, hunt, moves].filter((f) => !only.length || only.includes(f.name)).map((f) => f()))) if (r.status === 'rejected') { code = 1; console.error('\nFAILED', r.reason.stack || r.reason); }
 const errs = procs.map((p) => p.log).join('').split('\n').filter((l) => /^\[(ws|room|http|db|queue|world)\]|Error/.test(l)); if (errs.length) { code = 1; console.error('\nServer errors:', errs.slice(0, 12).join('\n')); }
 for (const c of clients) c.ws?.terminate();
 await Promise.all(procs.map(halt)); fs.rmSync(TMP, { recursive: true, force: true });

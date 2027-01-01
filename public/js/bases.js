@@ -63,23 +63,51 @@ function graded(src, castle, ruin) {
 }
 export const keepArt = (b, o = {}) => graded(keepSrc(typeof b === 'object' ? { ...b, ...o } : { tier: b, ...o }), o.castle ?? (typeof b === 'object' ? b.castle : undefined), o.ruin ?? (typeof b === 'object' ? b.ruin : undefined));
 /** Paint the whole town of a stage at (x, y), `w` wide. Returns false until the pictures have loaded. */
+export function townRect(b, w = W, h = H) {
+  const d = fortDesign(artLevel(b)), [, y0, , y1] = d.box;
+  let fw = w * 0.72, fh = (fw * 760) / 860, fy = h * 0.96 - fh;
+  if (fy + (y0 / 760) * fh < h * 0.04) {
+    const maxFh = (h * 0.92) / Math.max(0.25, (y1 - y0) / 760);
+    fh = Math.min(fh, maxFh);
+    fw = (fh * 860) / 760;
+    fy = h * 0.96 - (y1 / 760) * fh;
+  }
+  return { fx: w * 0.5 - fw / 2, fy, fw, fh, d };
+}
+export function townAnchors(b) {
+  const { fx, fy, fw, fh, d } = townRect(b, W, H), [x0, y0, x1, y1] = d.box;
+  const left = fx + (x0 / 860) * fw, right = fx + (x1 / 860) * fw, top = fy + (y0 / 760) * fh, bottom = fy + (y1 / 760) * fh;
+  const cx = (left + right) / 2, bw = right - left, bh = bottom - top;
+  const cl = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const pins = {
+    keep: [cx, cl(top + bh * 0.28, 155, 345)],
+    barracks: [cl(left + bw * 0.24, 230, 560), cl(top + bh * 0.50, 225, 470)],
+    market: [cl(left + bw * 0.76, 720, 1050), cl(top + bh * 0.48, 225, 470)],
+    forge: [cl(left + bw * 0.70, 700, 1030), cl(top + bh * 0.72, 340, 540)],
+    gate: [cl(left + bw * 0.34, 270, 580), cl(top + bh * 0.72, 340, 540)],
+  };
+  const poles = [[cx, cl(top + 8, 44, 340), 40]];
+  const smokePts = d.level <= 45 ? [[cx + bw * 0.14, top + bh * 0.38, 0.7]] : [];
+  const troops = [cx - bw * 0.22, cl(bottom - 26, 480, 595), bw * 0.44, 34, 46];
+  return { pins, poles, smoke: smokePts, troops, fires: [] };
+}
 export function drawTownArt(g, b, x, y, w) {
   const fort = keepArt(b, b);
   if (!fort) return false;
-  const h = H * (w / W), k = w / W;
+  const h = H * (w / W);
   g.imageSmoothingQuality = 'high';
   const sky = g.createLinearGradient(0, y, 0, y + h);
   sky.addColorStop(0, '#8fb4d4'); sky.addColorStop(0.42, '#d7c49a'); sky.addColorStop(0.62, '#7d9a55'); sky.addColorStop(1, '#3e5a32');
   g.fillStyle = sky; g.fillRect(x, y, w, h);
   g.fillStyle = 'rgba(62, 84, 42, 0.55)'; g.beginPath(); g.ellipse(x + w * 0.5, y + h * 0.78, w * 0.42, h * 0.16, 0, 0, Math.PI * 2); g.fill();
-  const fw = w * 0.72, fh = fw * 760 / 860, fx = x + w * 0.5 - fw / 2, fy = y + h * 0.96 - fh;
-  g.drawImage(fort, fx, fy, fw, fh);
+  const { fx, fy, fw, fh } = townRect(b, w, h);
+  g.drawImage(fort, x + fx, y + fy, fw, fh);
   return true;
 }
 
 /** The town filling a w by h frame, centred on the keep, with its flags flying. */
 export function drawTown(g, b, w, h, t = 0) {
-  const T = TOWN[b.tier], k = Math.max(w / W, h / H), x = Math.min(0, Math.max(w - W * k, w / 2 - T.pins.keep[0] * k)), y = Math.min(0, (h - H * k) * 0.3);
+  const T = townAnchors(b), k = Math.max(w / W, h / H), x = Math.min(0, Math.max(w - W * k, w / 2 - T.pins.keep[0] * k)), y = Math.min(0, (h - H * k) * 0.3);
   if (!drawTownArt(g, b, x, y, W * k)) return; g.save(); g.translate(x, y); g.scale(k, k);
   for (const [a, c, s] of T.smoke) smoke(g, a, c, 22 * s, t + a, { a: 0.24 * Math.min(1, s + 0.3) }); if (b.scars || b.ruin) drawTownScars(g, b.tier, b.scars || RUINED, t, b); if (b.flag) for (const [a, c, s] of T.poles) waveFlag(g, b.flag, a, c, s, t + a * 0.01); g.restore();
 }
@@ -196,7 +224,7 @@ function drawScars(g, scars, at, s, t, lite = false, haze = '44,38,42') {
 /** The wounds of a home town, drawn in the painting's own pixels. */
 export function drawTownScars(g, tier, scars, t, b) {
   const subject = b || { tier };
-  const fw = W * 0.72, fh = fw * 760 / 860, fx = W * 0.5 - fw / 2, fy = H * 0.96 - fh;
+  const { fx, fy, fw, fh } = townRect(subject, W, H);
   drawScars(g, scars, (p, i) => { const q = woundAt(subject, p, i); return [fx + q[0] * fw, fy + q[1] * fh]; }, 42, t, false, '96,86,86');
 }
 

@@ -1,7 +1,7 @@
 // Set pieces: the living home town, pack opening, the prize wheel, confetti.
 import * as D from '../shared/data.js';
 import { drawUnit, look, img } from './art.js';
-import { TOWN, drawTownArt, drawTownScars, smoke, waveFlag, puff } from './bases.js';
+import { townAnchors, drawTownArt, drawTownScars, smoke, waveFlag, puff } from './bases.js';
 import { Sky } from './weather.js';
 import { $, $$, esc, num, icon, hydrate, calm } from './ui.js';
 import { sfx } from './audio.js';
@@ -13,12 +13,12 @@ function fit(cv) { const d = Math.min(2, devicePixelRatio || 1), w = cv.clientWi
 let townAt = null; // sideways scroll on narrow screens, kept between repaints
 /** The home scene: the painted town for your tier, with smoke, banners, weather, and a parade that grows with your army. */
 export function paintTown(box, p, weather) {
-  if (!box) return; const still = $('#town', box), cv = $('#muster', box), pan = $('.town-pan', box), f = p.flag, tier = f.base.tier, T = TOWN[tier], src = `/assets/bases/tier${tier}.webp`, sky = new Sky(weather.id, 0.72), hurt = D.scars(f.base, f.base.max), n = Math.min(21, Math.max(4, Math.round(Math.sqrt(p.armySize) * 0.9))), kinds = Object.entries(p.army).filter(([, c]) => c > 0).sort((a, b) => b[1] - a[1]), troops = [];
+  if (!box) return; const still = $('#town', box), cv = $('#muster', box), pan = $('.town-pan', box), f = p.flag, tier = f.base.tier, T = townAnchors(f.base), sky = new Sky(weather.id, 0.72), hurt = D.scars(f.base, f.base.max), n = Math.min(21, Math.max(4, Math.round(Math.sqrt(p.armySize) * 0.9))), kinds = Object.entries(p.army).filter(([, c]) => c > 0).sort((a, b) => b[1] - a[1]), troops = [];
   for (const [id, c] of kinds) for (let i = Math.max(1, Math.round((c / p.armySize) * n)); i > 0 && troops.length < n; i--) troops.push(id);
   const centre = () => { const m = pan.scrollWidth - pan.clientWidth; if (m > 4) pan.scrollLeft = townAt ?? Math.max(0, Math.min(m, (T.pins.keep[0] * 0.65 + T.pins.barracks[0] * 0.35) / 1280 * pan.scrollWidth - pan.clientWidth / 2)); }; centre(); pan.addEventListener('scroll', () => { if (pan.isConnected && pan.scrollWidth > pan.clientWidth + 4) townAt = pan.scrollLeft; }, { passive: true });
   let done = '', last = 0;
   const ground = () => { // the painting itself, repainted only when its size or pictures change
-    const art = { tier, lvl: f.base.lvl, fort: f.base.fort, castle: p.castle, ruin: f.base.destroyed }, key = [still.clientWidth, still.clientHeight, tier, f.base.lvl, p.castle, f.base.destroyed].join(); if (key === done || !img(src).ok) return;
+    const art = { tier, lvl: f.base.lvl, fort: f.base.fort, castle: p.castle, ruin: f.base.destroyed }, key = [still.clientWidth, still.clientHeight, tier, f.base.lvl, p.castle, f.base.destroyed].join(); if (key === done) return;
     const [g, w] = fit(still); if (drawTownArt(g, art, 0, 0, w)) done = key;
   };
   const draw = (ts) => {

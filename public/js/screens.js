@@ -4,7 +4,7 @@ import { fortDesign } from '../shared/forts.js';
 import * as W from '../shared/worldgen.js';
 import { esc, num, short, icon, price, rewardChips, portrait, basePic, castlePic, costChips, emblem, unitCard, unlockText, clock, perkOf, perkBar, perkCount, tierName } from './ui.js';
 import { flagEl } from './flags.js';
-import { TOWN } from './bases.js';
+import { townAnchors } from './bases.js';
 import { fortCard, fortReady, fortPlan, countdown } from './fort.js';
 export { territories } from './territory.js';
 export { fort, stageSheet, fortDone, fortReady, fortPlan, countdown } from './fort.js';
@@ -65,7 +65,7 @@ export const supplies = (p) => `<section class="panel"><div class="ptitle"><h2>S
 export const flagBar = (f) => `${bar(f.pts - f.from, f.next - f.from, 'goldbar')}<small>${num(Math.max(0, f.next - f.pts))} points to level ${f.level + 1}</small>`;
 /** The painted town with its building pins and status plates. */
 function town(S, r) {
-  const p = S.p, f = p.flag, b = f.base, lost = b.hp < b.max, P = TOWN[b.tier].pins, hurt = b.destroyed || lost;
+  const p = S.p, f = p.flag, b = f.base, lost = b.hp < b.max, P = townAnchors(b).pins, hurt = b.destroyed || lost;
   const pins = [['keep', hurt ? 'focus' : 'go', hurt ? 'base' : 'fort', 'fort', b.destroyed ? 'Rebuild' : lost ? 'Repair' : 'Fort', hurt ? '!' : fortReady(p) ? '↑' : ''], ['barracks', 'gosub', 'armory:soldiers', 'armory', 'Barracks', ''], ['forge', 'gosub', 'armory:kingdom', 'hammer', 'War Forge', ''], ['market', 'gosub', 'shop:packs', 'shop', 'Market', ''], ['gate', 'focus', 'find', 'battle', 'Battle', '']];
   return `<section class="town"><div class="town-pan"><div class="town-world"><canvas id="town" aria-hidden="true"></canvas><canvas id="muster" aria-hidden="true"></canvas>${pins.map(([k, act, id, ic, label, dot]) => `<button class="tpin ${k}" style="left:${(P[k][0] / 12.8).toFixed(2)}%;top:${(P[k][1] / 7.2).toFixed(2)}%" data-act="${act}" data-id="${id}"><i>${icon(ic)}</i><span>${label}</span>${dot ? `<em>${dot}</em>` : ''}</button>`).join('')}</div></div>
     <div class="crest">${flagEl(f, 'xl')}<div><h1>${esc(f.name)}</h1><small>${esc(f.desc)}, ${f.tiles} territories</small><div class="lvl"><strong title="Flag Level">${f.level}</strong><div>${flagBar(f)}</div></div></div></div>

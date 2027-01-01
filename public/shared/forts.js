@@ -49,6 +49,6 @@ export const FORT_DESIGNS = [null,
   {"level": 47, "era": "Futuristic Citadel", "name": "Shield Citadel", "desc": "A futuristic ring citadel under a translucent cyan force-field dome.", "file": "fort_47.png", "icon": "icons/fort_47.png", "box": [19, 105, 841, 752]},
   {"level": 48, "era": "Futuristic Citadel", "name": "Hover Citadel", "desc": "A futuristic citadel of hovering platforms linked by light bridges.", "file": "fort_48.png", "icon": "icons/fort_48.png", "box": [16, 115, 844, 752]},
   {"level": 49, "era": "Futuristic Citadel", "name": "Crystal Spire Citadel", "desc": "A wide crystal citadel with a central spire and crystal wings.", "file": "fort_49.png", "icon": "icons/fort_49.png", "box": [13, 319, 847, 752]},
-  {"level": 50, "era": "Futuristic Citadel", "name": "Futuristic Citadel", "desc": "A vast futuristic capital of layered rings around a glowing core.", "file": "fort_50.png", "icon": "icons/fort_50.png", "box": [10, 281, 850, 752]},
+  {"level": 50, "era": "Futuristic Citadel", "name": "Futuristic Citadel", "desc": "A monumental futuristic citadel with a soaring star-core spire and glowing plasma terraces.", "file": "fort_50.png", "icon": "icons/fort_50.png", "box": [9, 101, 851, 752]},
 ];
 export const fortDesign = (level) => FORT_DESIGNS[Math.max(1, Math.min(50, Math.round(Number(level)) || 1))];

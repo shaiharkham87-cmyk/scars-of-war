@@ -143,7 +143,7 @@ const server = http.createServer(async (req, res) => {
 /* -------------------------------------------------------------- WebSocket */
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 65536 });
 const ACTIONS = { ...G.actions, ...WO.actions, ...TR.actions, ...AL.actions, ...CH.actions, ...M.actions, ...DP.actions, ...DEV.actions, leaderboard: (p) => G.leaderboard(p.pid, online) };
-const QUIET = new Set(['deploy', 'unit_action', 'craft', 'end_turn', 'leaderboard', 'top_flags', 'map', 'map_chunks', 'flag_search', 'flag_list', 'flag_report', 'territories', 'al_list', 'al_rivals', 'chat', 'chat_report', 'queue', 'queue_cancel', 'queue_now', 'practice', 'boss_solo', 'strike_solo', 'war_info', 'war_declare', 'war_join', 'war_now', 'war_accept', 'war_decline', 'surrender', 'dev_status', 'dev_unlock']);
+const QUIET = new Set(['deploy', 'unit_action', 'craft', 'end_turn', 'leaderboard', 'top_flags', 'map', 'map_chunks', 'flag_search', 'flag_list', 'flag_report', 'territories', 'al_list', 'al_rivals', 'chat', 'chat_report', 'queue', 'queue_cancel', 'queue_now', 'practice', 'boss_solo', 'strike_solo', 'war_info', 'war_declare', 'war_join', 'war_now', 'war_accept', 'war_decline', 'surrender', 'live_battles', 'spectate', 'spectate_leave', 'join_help', 'dev_status', 'dev_unlock']);
 // Nothing but the setup itself is open to players who have not raised a flag yet.
 const OPEN = new Set(['setup_globe', 'setup_flag', 'rename', 'map', 'map_chunks', 'flag_search', 'top_flags', 'leaderboard']);
 

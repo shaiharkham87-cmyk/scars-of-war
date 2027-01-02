@@ -219,6 +219,17 @@ export class Tactics {
     return this.boss ? [...a, BOSS] : Array.from({ length: Math.max(a.length, b.length) }, (_, i) => [a[i], b[i]]).flat().filter((i) => i != null);
   }
   /** Hand the turn on. Returns the seat that acts now, BOSS for the boss, or null when the battle is over. */
+  /** Add an alliance helper mid-battle as a real chess seat with their own deck and one-action turn. */
+  addHelper(player) {
+    Object.assign(player, { helper: true, cp: Math.max(4, D.cpGain(this.round || 1, player.spire || 1)), purse: 0, stats: { deploys: 0, kills: 0, damage: 0, healed: 0, crafts: 0, structures: 0, baseDamage: 0 } });
+    const seat = this.players.length;
+    this.players.push(player);
+    if (!this.over) {
+      const pos = Math.min(this.queue.length, 1);
+      this.queue.splice(pos, 0, seat);
+    }
+    return seat;
+  }
   nextTurn() {
     if (!this.over && !this.queue.length) { if (this.round) this.endRound(); if (!this.over) { this.startRound(); this.queue = this.order(); } }
     this.turn = this.over ? null : this.queue.shift();

@@ -108,6 +108,17 @@ export function bordersEmpire(sourceIds, targetId) {
 }
 /** True if player p (or their alliance members / sworn allies) holds land bordering targetId. */
 export const borders = (p, targetId) => bordersEmpire(friendlyEmpireIds(p), targetId);
+/** True if empireId owns tileKey or any hex sharing an edge with tileKey. */
+export function bordersTile(empireId, tileKey) {
+  if (!empireId || !tileKey) return false;
+  const w = world().tiles;
+  if (w[tileKey] === empireId) return true;
+  for (const n of W.neighbors(tileKey)) if (w[n] === empireId) return true;
+  return false;
+}
+export const lairs = () => world().lairs || {};
+let battlesProvider = () => [];
+export const setBattlesProvider = (fn) => { battlesProvider = fn || (() => []); };
 /** All non-friendly empire IDs that share a hex edge with p or p's allies' land. */
 export function borderingEmpires(p) {
   const src = friendlyEmpireIds(p), out = new Set(), w = world().tiles;
@@ -242,7 +253,7 @@ const spread = (n) => 30 + 11 * Math.sqrt(n);
 /** Empires, lairs, and the season. `lite` leaves out the land, which the map streams chunk by chunk. */
 export function mapView(lite = false) {
   const w = world();
-  return { worldSeed: T.seed, gen: W.GEN, radius: W.openRadius(w.season.n), ...(lite ? {} : { tiles: w.tiles }), lairs: w.lairs, empires: Object.fromEntries(Object.values(data().empires).map((e) => [e.id, pub(e)])), season: seasonView(), crowns: w.crowns.slice(-5) };
+  return { worldSeed: T.seed, gen: W.GEN, radius: W.openRadius(w.season.n), ...(lite ? {} : { tiles: w.tiles }), lairs: w.lairs, empires: Object.fromEntries(Object.values(data().empires).map((e) => [e.id, pub(e)])), season: seasonView(), crowns: w.crowns.slice(-5), battles: battlesProvider() };
 }
 /** Everything claimed inside the requested chunks. Both numbers may be negative, and there is no edge. */
 export function chunkView(list) {
@@ -597,8 +608,7 @@ export function applyDamage(e, hpLost, fell, struck = {}) {
   if (hpLost > 0 && e.home) dirty.add(W.chunkOf(e.home));
   if (fell || baseHp(e) <= 0) { TR.settleAll(e); e.base.destroyed = true; e.base.dmg = {}; note(e, 'The base was destroyed in battle'); }
   return { destroyed: e.base.destroyed, hp: baseHp(e), max, lost: hpLost };
-}
-export function creditBattle(e, { win, boss }) {
+}export function creditBattle(e, { win, boss }) {
   world().season.battles++;
   if (!e) return;
   const before = levelOf(e);

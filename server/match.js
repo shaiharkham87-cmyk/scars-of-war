@@ -1,5 +1,6 @@
 // Matchmaking, wagers, war declarations, and turn-based battle rooms.
 import * as D from '../public/shared/data.js';
+import * as W from '../public/shared/worldgen.js';
 import { Tactics, BOSS } from './tactics.js';
 import { makeAI, makeHorde, plan } from './tacai.js';
 import { data, newId, saveSoon } from './db.js';
@@ -80,6 +81,67 @@ const fieldBase = (e) => { const max = WO.maxHp(e), ruin = e.base.destroyed; ret
  * foe: optional { empire, player } describing an AI-defended empire.
  * wild: the other side is the Wild Horde, beasts only, fighting for unclaimed land.
  */
+/** Pick the exact world-map tile and biome where this battle takes place. */
+function battleLocation({ emp, fought, foe, struck, boss }) {
+  let tile = null;
+  if (boss) { const hit = Object.entries(WO.lairs()).find(([, id]) => id === boss); tile = hit?.[0] || emp[0]?.home || null; }
+  else if (fought[1]?.[0]) tile = fought[1][0];
+  else if (fought[0]?.[0]) tile = fought[0][0];
+  else if (struck) tile = TR.atStake(struck, emp[0]?.home, 1)[0] || struck.home;
+  else if (foe?.home) tile = foe.home;
+  else if (emp[1]?.home) tile = emp[1].home;
+  else tile = emp[0]?.home || '0,0';
+  const [x, y] = W.tileOf(tile), info = WO.landInfo(tile);
+  return { tile, x, y, biome: info.biome, place: W.tileName(tile), spot: info.spot || null, river: !!info.river };
+}
+/** Public summary of every live battle on the world map, for animated markers and spectating. */
+export function liveBattles() {
+  const out = [];
+  for (const r of rooms.values()) {
+    if (r.sim.over || !r.location) continue;
+    const b0 = r.sim.bases[0], b1 = r.sim.bases[1];
+    out.push({
+      id: r.id, tile: r.location.tile, x: r.location.x, y: r.location.y, biome: r.location.biome, place: r.location.place,
+      kind: r.kind, boss: r.boss || null, round: r.sim.round,
+      sides: [b0?.name || r.sim.players[0]?.name || 'Side A', b1?.name || (r.boss ? D.bossById(r.boss).name : r.sim.players.find((x) => x.team === 1)?.name || 'Side B')],
+      flags: [b0?.flag || null, b1?.flag || null],
+      units: r.sim.units().slice(0, 6).map((u) => ({ u: u.unit, t: u.team })),
+      spectators: r.spectators?.size || 0, helpers: r.seats.filter((s) => s.helper && !s.left).length,
+    });
+  }
+  return out;
+}
+function broadcastBattles() {
+  if (!H?.online) return;
+  const battles = liveBattles();
+  for (const pid of H.online) H.send(pid, { t: 'battles_update', battles });
+}
+/** Check whether player p is an alliance member (or sworn ally) whose own land borders this fight. */
+export function canHelpTeam(p, room) {
+  if (!room || room.sim.over) return { team: -1, reason: 'This battle has already ended' };
+  if (inBattle(p.pid)) return { team: -1, reason: 'You are already in a battle' };
+  const myEmp = WO.empireOf(p);
+  if (!myEmp) return { team: -1, reason: 'Found an empire first' };
+  let matchedAlly = false;
+  for (const team of [0, 1]) {
+    const hostId = room.hosts[team] || (team === 1 ? room.foe : null);
+    const oppId = room.hosts[1 - team] || (team === 0 ? room.foe : null);
+    const hostEmp = hostId && WO.empire(hostId);
+    if (!hostEmp || myEmp.id === oppId) continue;
+    const sameAlliance = !!(p.alliance && hostEmp.owner && P(hostEmp.owner)?.alliance === p.alliance);
+    const sworn = DP.allied(myEmp, hostEmp);
+    const sameFlag = myEmp.id === hostEmp.id;
+    if (!sameAlliance && !sworn && !sameFlag) continue;
+    matchedAlly = true;
+    const helperCount = room.seats.filter((s, i) => s.helper && !s.left && room.sim.players[i].team === team).length;
+    if (helperCount >= 2) return { team: -1, reason: 'Two helpers are already fighting for your ally' };
+    const bordersFight = WO.bordersTile(myEmp.id, room.location?.tile) || (oppId && WO.bordersEmpire(new Set([myEmp.id]), oppId));
+    if (!bordersFight) return { team: -1, reason: 'Your land must border this battle to join and help' };
+    return { team, reason: null };
+  }
+  return { team: -1, reason: matchedAlly ? 'Your land must border this battle to join and help' : 'Only alliance members or sworn allies can join this fight' };
+}
+function dropSpectator(pid) { for (const r of rooms.values()) r.spectators?.delete(pid); }
 function launch({ kind, teams, size = 1, boss = null, difficulty = 'normal', stake = { type: 'friendly', amount: 0 }, target = null, foe = null, attacker = null, defender = null, struck = null, wild = false }) {
   const now = Date.now(), lead = P(teams[0][0]), all = teams.flat().map(P), lvl = avg(all.map(deckLevel)), fac = Math.max(1, Math.round(avg(all.map(facLevel))));
   const hosts = [], players = [], bases = [];
@@ -106,23 +168,27 @@ function launch({ kind, teams, size = 1, boss = null, difficulty = 'normal', sta
   bases.forEach((b, t) => { if (!b.flag) b.flag = players.find((x) => x.team === t).flag; });
   if (boss) bases.push(null);
   const weather = D.weatherOf(now), sim = new Tactics({ players, bases, boss, weather, mode: boss ? 'boss' : size > 1 ? '2v2' : '1v1', bossHpMul: boss && size > 1 ? D.COOP_BOSS_HP : 1 });
+  const location = battleLocation({ emp, fought, foe, struck, boss });
   const room = {
-    id: newId('r_'), kind, wild, boss, difficulty, target, stake, sim, size, hosts, fought, attacker, defender, weather, human: teams.flat().length > 1, foe: foe?.id || null,
-    seats: players.map((p) => ({ pid: p.pid, lostAt: p.pid && !H.online.has(p.pid) ? now : 0, left: !p.pid })), phase: 'countdown', until: now + (kind === 'war' ? WAR_COUNTDOWN : COUNTDOWN),
+    id: newId('r_'), kind, wild, boss, difficulty, target, stake, sim, size, hosts, fought, attacker, defender, weather, location, spectators: new Set(), human: teams.flat().length > 1, foe: foe?.id || null,
+    seats: players.map((p) => ({ pid: p.pid, lostAt: p.pid && !H.online.has(p.pid) ? now : 0, left: !p.pid, helper: false })), phase: 'countdown', until: now + (kind === 'war' ? WAR_COUNTDOWN : COUNTDOWN),
   };
   rooms.set(room.id, room);
-  for (const s of room.seats) if (s.pid) { dequeue(s.pid); roomOf.set(s.pid, room.id); }
+  for (const s of room.seats) if (s.pid) { dequeue(s.pid); dropSpectator(s.pid); roomOf.set(s.pid, room.id); }
+  broadcastBattles();
   return room;
 }
 function announce(room) { for (const s of room.seats) if (s.pid && !s.left) { H.changed(P(s.pid)); sendStart(room, s.pid); } }
-function sendStart(room, pid) {
-  const sim = room.sim, seat = room.seats.findIndex((s) => s.pid === pid), me = sim.players[seat];
+function sendStart(room, pid, { spectator = false } = {}) {
+  const sim = room.sim, seat = spectator ? -1 : room.seats.findIndex((s) => s.pid === pid), me = spectator ? null : sim.players[seat];
+  const help = spectator ? canHelpTeam(P(pid), room) : { team: -1, reason: null };
   H.send(pid, {
-    t: 'match_start', room: room.id, kind: room.kind, wild: room.wild, mode: sim.mode, boss: room.boss, seat, team: me.team, weather: room.weather.id, difficulty: room.difficulty, stake: room.stake, human: room.human,
-    target: room.target ? { name: room.target.name } : null, war: room.kind === 'war' ? { attacker: WO.empire(room.attacker)?.name, defender: WO.empire(room.defender || room.foe)?.name, defending: me.team === 1 } : null,
+    t: 'match_start', room: room.id, kind: room.kind, wild: room.wild, mode: sim.mode, boss: room.boss, seat, team: spectator ? 0 : me.team, spectator, canHelp: help.team >= 0, helpTeam: help.team, helpWhy: help.reason, location: room.location, weather: room.weather.id, difficulty: room.difficulty, stake: room.stake, human: room.human,
+    target: room.target ? { name: room.target.name } : null, war: room.kind === 'war' ? { attacker: WO.empire(room.attacker)?.name, defender: WO.empire(room.defender || room.foe)?.name, defending: !spectator && me.team === 1 } : null,
     startsIn: room.phase === 'countdown' ? Math.max(0, room.until - Date.now()) : 0, phase: phaseMsg(room),
-    players: sim.players.map((p, i) => ({ seat: i, name: p.name, team: p.team, ai: !p.pid, pid: p.pid, flag: p.flag })),
-    bases: sim.bases.map((b) => b && { tier: b.tier, lvl: b.lvl, castle: b.castle, flag: b.flag, name: b.name, ruin: !!b.ruin, den: !!b.den, land: b.land || null }), fort: me.fort, deck: me.deck, levels: me.levels, perks: me.perkInfo, st: sim.state(), you: sim.you(seat),
+    players: sim.players.map((p, i) => ({ seat: i, name: p.name, team: p.team, ai: !p.pid, pid: p.pid, flag: p.flag, helper: !!p.helper })),
+    bases: sim.bases.map((b) => b && { tier: b.tier, lvl: b.lvl, castle: b.castle, flag: b.flag, name: b.name, ruin: !!b.ruin, den: !!b.den, land: b.land || null }),
+    fort: spectator ? 1 : me.fort, deck: spectator ? [] : me.deck, levels: spectator ? {} : me.levels, perks: spectator ? {} : me.perkInfo, st: sim.state(), you: spectator ? null : sim.you(seat),
   });
 }
 
@@ -132,7 +198,7 @@ function phaseMsg(room) {
   const turn = room.phase === 'plan' ? room.sim.turn : null;
   return { phase: room.phase, seat: turn, team: turn === null ? -1 : turn === BOSS ? 1 : room.sim.players[turn].team, left: Math.max(0, room.until - Date.now()), total: TURN, round: room.sim.round };
 }
-function cast(room, msg) { room.seats.forEach((s, i) => { if (s.pid && !s.left && !s.lostAt) H.send(s.pid, { ...msg, you: room.sim.you(i) }); }); }
+function cast(room, msg) { room.seats.forEach((s, i) => { if (s.pid && !s.left && !s.lostAt) H.send(s.pid, { ...msg, you: room.sim.you(i) }); }); for (const pid of room.spectators || []) if (H.online.has(pid)) H.send(pid, { ...msg, spectator: true, you: null }); }
 /** Hand the turn to the next seat. Friends of both sides send help as the 2nd and 6th rounds open. */
 function passTurn(room) {
   const { sim } = room, was = sim.round;
@@ -166,7 +232,7 @@ function roomTick(room, now) {
   const i = sim.turn, s = room.seats[i], bot = s.left || (s.lostAt && now - s.lostAt > DROP_MS);
   if (now < (bot ? room.aiAt : room.until)) return;
   // AI plays its own seats, dropped players, and war defenders who let the clock run out. Anyone else who runs out of time passes.
-  finishTurn(room, bot || (room.kind === 'war' && sim.players[i].team === 1) ? autoplay(room, i) : 'timeout');
+  finishTurn(room, bot || s.helper || (room.kind === 'war' && sim.players[i].team === 1) ? autoplay(room, i) : 'timeout');
 }
 
 /* ------------------------------------------------------------------ result */
@@ -174,7 +240,7 @@ function settle(room) {
   const { sim, stake } = room, { winner, reason } = sim.over, db = data();
   rooms.delete(room.id); delete db.escrow[room.id];
   // Stakes first, so every result screen shows final balances.
-  const sides = [0, 1].map((t) => { const s = room.seats.find((x, i) => x.pid && sim.players[i].team === t); return s ? P(s.pid) : null; });
+  const sides = [0, 1].map((t) => { const s = room.seats.find((x, i) => x.pid && !x.helper && sim.players[i].team === t); return s ? P(s.pid) : null; });
   const emp = [WO.empire(room.hosts[0]), WO.empire(room.hosts[1]) || WO.empire(room.foe)];
   const payee = [sides[0], room.kind === 'war' ? P(emp[1]?.owner) : sides[1]];
   let land = [], map = false;
@@ -196,6 +262,9 @@ function settle(room) {
   }
   const info = { winner, reason, land, damage, ups, map };
   room.seats.forEach((s, i) => { if (s.pid && !s.left) finishSeat(room, i, info); });
+  for (const pid of room.spectators || []) if (H.online.has(pid)) H.send(pid, { t: 'match_end', spectator: true, winner, draw: winner === -1, reason, kind: room.kind, mode: sim.mode, boss: room.boss, rounds: sim.round, location: room.location, stats: sim.players.map((x) => ({ name: x.name, team: x.team, ...x.stats })) });
+  room.spectators?.clear();
+  broadcastBattles();
   for (const e of emp) if (e && !e.ai) WO.touch(e, false);
   if (map || ups.some(Boolean) || damage.some((d) => d?.lost)) WO.mapDirty(); // the world map shows every scar
   saveSoon();
@@ -206,10 +275,10 @@ function finishSeat(room, i, { winner, reason, land = [], damage = [], ups = [],
   if (!p) return;
   const win = winner === bp.team, draw = winner === -1, foeBase = sim.bases[1 - bp.team];
   const progress = sim.boss ? 1 - Math.max(0, sim.boss.hp) / sim.boss.max : foeBase ? (foeBase.start - foeBase.hp) / foeBase.max : 0;
-  const res = settleBattle(p, { kind: room.kind, boss: room.boss, win, draw, surrendered: surrendered || reason === 'surrender', human: room.human, rounds: sim.round, difficulty: room.difficulty, stats: bp.stats, progress, weather: room.weather, size: room.size * 2, staked: room.stake.type !== 'friendly' });
+  const res = settleBattle(p, { kind: room.kind, boss: room.boss, win, draw, surrendered: surrendered || reason === 'surrender', human: room.human, rounds: sim.round, difficulty: room.difficulty, stats: bp.stats, progress, weather: room.weather, size: room.size * 2, staked: !s.helper && room.stake.type !== 'friendly' });
   if (room.kind === 'strike') res.war = AL.warHit(p, room.target.id, { win, progress });
-  res.stake = { ...room.stake, won: win, draw, land };
-  res.base = damage[bp.team] || null; res.flagUp = ups[bp.team] || 0;
+  res.stake = s.helper ? { type: 'friendly', amount: 0, won: win, draw, land: [] } : { ...room.stake, won: win, draw, land };
+  res.base = s.helper ? null : (damage[bp.team] || null); res.flagUp = s.helper ? 0 : (ups[bp.team] || 0);
   H.changed(p);
   H.send(s.pid, { t: 'match_end', win, draw, reason, kind: room.kind, mode: sim.mode, boss: room.boss, difficulty: room.difficulty, human: room.human, rounds: sim.round, result: res, stats: sim.players.map((x) => ({ name: x.name, team: x.team, ...x.stats })), seat: i });
 }
@@ -424,10 +493,38 @@ export const actions = {
     H.changed(p); finishTurn(room, 'craft'); return { id: s.id };
   },
   end_turn(p) { const [room] = mine(p); finishTurn(room, 'pass'); },
+  live_battles: () => ({ battles: liveBattles() }),
+  spectate(p, { room: id }) {
+    if (inBattle(p.pid)) fail('Finish your current battle before spectating');
+    const r = rooms.get(String(id)) || fail('That battle is no longer active');
+    if (r.sim.over) fail('That battle has already ended');
+    dropSpectator(p.pid);
+    r.spectators.add(p.pid);
+    sendStart(r, p.pid, { spectator: true });
+    return { ok: true, room: r.id, location: r.location };
+  },
+  spectate_leave(p) { dropSpectator(p.pid); return { ok: true }; },
+  join_help(p, { room: id }) {
+    const r = rooms.get(String(id)) || fail('That battle is no longer active');
+    const check = canHelpTeam(p, r);
+    if (check.team < 0) fail(check.reason);
+    dropSpectator(p.pid);
+    const hp = human(p, check.team);
+    const seat = r.sim.addHelper(hp);
+    r.seats.push({ pid: p.pid, lostAt: 0, left: false, helper: true });
+    roomOf.set(p.pid, r.id);
+    r.human = true;
+    const players = r.sim.players.map((x, i) => ({ seat: i, name: x.name, team: x.team, ai: !x.pid, pid: x.pid, flag: x.flag, helper: !!x.helper }));
+    cast(r, { t: 'helper_joined', seat, team: check.team, name: hp.name, players, st: r.sim.state() });
+    H.changed(p);
+    sendStart(r, p.pid);
+    broadcastBattles();
+    return { ok: true, room: r.id, seat, team: check.team };
+  },
   surrender(p) {
     const r = rooms.get(roomOf.get(p.pid)) || fail('No battle is running'), i = r.seats.findIndex((s) => s.pid === p.pid), team = r.sim.players[i].team;
     const others = r.seats.some((s, j) => j !== i && s.pid && !s.left && r.sim.players[j].team === team);
-    if (others) { finishSeat(r, i, { winner: 1 - team, reason: 'surrender', surrendered: true }); return; } // an ally fights on with AI in the empty seat
+    if (others || r.seats[i].helper) { finishSeat(r, i, { winner: 1 - team, reason: 'surrender', surrendered: true }); return; } // an ally fights on with AI in the empty seat
     r.sim.finish(1 - team, 'surrender'); r.phase = 'plan'; settle(r);
   },
 };
@@ -438,10 +535,10 @@ export function connected(p) {
   const r = rooms.get(roomOf.get(p.pid)); if (!r) return;
   r.seats.find((s) => s.pid === p.pid).lostAt = 0; sendStart(r, p.pid);
 }
-export function disconnected(pid) { dequeue(pid); const r = rooms.get(roomOf.get(pid)); if (r) r.seats.find((s) => s.pid === pid).lostAt = Date.now(); }
+export function disconnected(pid) { dequeue(pid); dropSpectator(pid); const r = rooms.get(roomOf.get(pid)); if (r) r.seats.find((s) => s.pid === pid).lostAt = Date.now(); }
 
 export function init(hooks) {
-  H = hooks; refundAll();
+  H = hooks; WO.setBattlesProvider(liveBattles); refundAll();
   setInterval(() => {
     const now = Date.now();
     for (const r of [...rooms.values()]) {

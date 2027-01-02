@@ -966,11 +966,91 @@ const fortDesigns = async () => {
   });
 };
 
+
+const mapBattles = async () => {
+  await check('24. Map battles: location, live markers, read-only spectating, and bordering alliance helper joins', async () => {
+    let S = await boot(PORT + 75, 'mapbattles', { FAST_BATTLE: '1' }, {
+      Att: { ...strong, flag: 'Red Banner', xp: 400, gold: 1000, mats: mats(800), deck: ['vowblade', 'reedbow'], army: { vowblade: 20, reedbow: 20 } },
+      Def: { ...strong, flag: 'Blue Keep', xp: 900, mats: mats(800), deck: ['vowblade', 'reedbow'], army: { vowblade: 20, reedbow: 20 } },
+      Near: { ...strong, flag: 'Border Guard', xp: 400, mats: mats(800), deck: ['vowblade', 'reedbow'], army: { vowblade: 20, reedbow: 20 } },
+      Far: { ...strong, flag: 'Distant Ally', xp: 400, mats: mats(800), deck: ['vowblade', 'reedbow'], army: { vowblade: 20, reedbow: 20 } },
+      Spec: { ...strong, flag: 'Watchtower', xp: 400, mats: mats(800) },
+    });
+    // Att borders Def; Near borders Def (so Near borders the fight); Far does NOT border Def or the fight tile
+    S = await linkBorders(S, PORT + 75, 'mapbattles', { FAST_BATTLE: '1' }, [['e_att', 'e_def'], ['e_near', 'e_def']]);
+    const [att, def, near, far, spec] = await Promise.all(['Att', 'Def', 'Near', 'Far', 'Spec'].map(S.as));
+    // Put Att, Near, Far in the same alliance
+    const al = await att.act('al_create', { name: 'Iron Pact', tag: 'IRON' });
+    await near.act('al_join', { id: al.id });
+    await far.act('al_join', { id: al.id });
+    // Start a war (Def is higher level so war starts right away)
+    att.mark(); def.mark();
+    await att.act('war_declare', { target: 'e_def', wager: { type: 'mats', mat: 'stone', amount: 25 } });
+    const [mAtt, mDef] = await Promise.all([att.wait('match_start'), def.wait('match_start')]);
+    assert.ok(mAtt.location && mAtt.location.tile && W.BIOMES[mAtt.location.biome], 'battle carries world-map tile and biome');
+    assert.equal(mAtt.location.tile, mDef.location.tile, 'both sides share the exact map location');
+    // Live battle marker appears on the map and in live_battles
+    const live = await spec.act('live_battles');
+    assert.ok(live.battles.some((b) => b.id === mAtt.room && b.tile === mAtt.location.tile), 'live_battles lists the fight at its tile');
+    const mapData = await spec.act('map', { lite: true });
+    assert.ok(mapData.battles.some((b) => b.id === mAtt.room && b.tile === mAtt.location.tile), 'map includes live battle marker');
+    // Read-only spectating
+    spec.mark();
+    await spec.act('spectate', { room: mAtt.room });
+    const mSpec = await spec.wait('match_start');
+    assert.equal(mSpec.spectator, true);
+    assert.equal(mSpec.location.tile, mAtt.location.tile);
+    await spec.no('deploy', { unit: 'vowblade', c: 1, r: 2 }, /No battle/);
+    await spec.no('end_turn', {}, /No battle/);
+    // Border rule for alliance helpers: Far cannot join, Near can join
+    await far.no('join_help', { room: mAtt.room }, /border/i);
+    spec.mark(); near.mark();
+    const joined = await near.act('join_help', { room: mAtt.room });
+    assert.equal(joined.team, 0, 'Near joins ally Att on team 0');
+    const mNear = await near.wait('match_start');
+    assert.equal(mNear.spectator, false);
+    assert.equal(mNear.seat, joined.seat);
+    assert.ok(mNear.deck.includes('vowblade'), 'helper brings their own deck');
+    const hj = await spec.wait('helper_joined');
+    assert.equal(hj.seat, joined.seat);
+    // Advance turns until Near's turn, then Near deploys from their own deck (chess one-action turn)
+    let deployed = false;
+    let curSeat = mNear.phase?.phase === 'plan' ? mNear.phase.seat : (await att.wait('turn')).seat;
+    for (let step = 0; step < 8 && !deployed; step++) {
+      att.mark(); spec.mark();
+      if (curSeat === mAtt.seat) await att.act('end_turn');
+      else if (curSeat === mDef.seat) await def.act('end_turn');
+      else if (curSeat === joined.seat) {
+        await near.act('deploy', { unit: 'vowblade', c: 1, r: 2 });
+        deployed = true;
+      }
+      const res = await spec.wait('resolve');
+      assert.equal(res.spectator, true, 'spectator receives live resolve frames');
+      if (!deployed) curSeat = (await att.wait('turn')).seat;
+    }
+    assert.ok(deployed, 'helper took a chess one-action turn and deployed from their own deck');
+    // Helper leaving does not end the main war
+    await near.act('surrender');
+    await near.wait('match_end');
+    const stillLive = await spec.act('live_battles');
+    assert.ok(stillLive.battles.some((b) => b.id === mAtt.room), 'main battle continues when helper leaves');
+    // Main attacker surrenders -> battle ends, spectator notified, marker removed
+    spec.mark();
+    await att.act('surrender');
+    const specEnd = await spec.wait('match_end');
+    assert.equal(specEnd.spectator, true);
+    const after = await spec.act('live_battles');
+    assert.ok(!after.battles.some((b) => b.id === mAtt.room), 'live battle marker cleared after match ends');
+    for (const c of [att, def, near, far, spec]) c.close();
+    await halt(S);
+  });
+};
+
 let code = 0;
 console.log('Scars Of War verification');
 // Every group has its own server and data folder, so they run side by side. Name some groups to run only those: node test/verify.js world setup
 const only = process.argv.slice(2);
-for (const r of await Promise.allSettled([content, setup, rules, war, engine, chess, battle, seasons, terrain, world, filter, chat, shop, stripe, saves, migrate, timing, allies, dev, slots, perks, forts, roster, territories, landwar, bordering, warlevels, hunt, moves, sections, sounds, facing, multiview, fortDesigns].filter((f) => !only.length || only.includes(f.name)).map((f) => f()))) if (r.status === 'rejected') { code = 1; console.error('\nFAILED', r.reason.stack || r.reason); }
+for (const r of await Promise.allSettled([content, setup, rules, war, engine, chess, battle, seasons, terrain, world, filter, chat, shop, stripe, saves, migrate, timing, allies, dev, slots, perks, forts, roster, territories, landwar, bordering, warlevels, hunt, moves, sections, sounds, facing, multiview, fortDesigns, mapBattles].filter((f) => !only.length || only.includes(f.name)).map((f) => f()))) if (r.status === 'rejected') { code = 1; console.error('\nFAILED', r.reason.stack || r.reason); }
 const errs = procs.map((p) => p.log).join('').split('\n').filter((l) => /^\[(ws|room|http|db|queue|world)\]|Error/.test(l)); if (errs.length) { code = 1; console.error('\nServer errors:', errs.slice(0, 12).join('\n')); }
 for (const c of clients) c.ws?.terminate();
 await Promise.all(procs.map(halt)); fs.rmSync(TMP, { recursive: true, force: true });

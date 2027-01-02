@@ -18,10 +18,69 @@ const THEMES = {
   void: { land: '#5a2f8a', a: 0.85, water: '#9a35c8', wash: ['multiply', '#6f5f94', 0.95] },
 };
 
+// World-map biome palettes: ground colour, river colour, wash, and static terrain props painted once per layout.
+const BIOME_THEMES = {
+  grass:    { land: '#6f9a35', a: 0.22, water: '#3a90c8', wash: ['multiply', '#e8f0d8', 0.22], bg: '#33401f', prop: 'grass' },
+  forest:   { land: '#254a22', a: 0.58, water: '#2a6f78', wash: ['multiply', '#7fa07c', 0.55], bg: '#1e331c', prop: 'forest' },
+  hills:    { land: '#9a8438', a: 0.48, water: '#4d88a8', wash: ['multiply', '#d6c696', 0.45], bg: '#4e4620', prop: 'hills' },
+  mountain: { land: '#6e7278', a: 0.72, water: '#4f7fa8', wash: ['multiply', '#a8b0bc', 0.65], bg: '#3b3e45', prop: 'mountain' },
+  desert:   { land: '#dfb05c', a: 0.82, water: '#3bb5a8', wash: ['soft-light', '#ffd88a', 0.55], bg: '#7a5c2a', prop: 'desert' },
+  swamp:    { land: '#4e5428', a: 0.72, water: '#566d24', wash: ['multiply', '#8a8e62', 0.72], bg: '#2c3018', prop: 'swamp' },
+  coast:    { land: '#c8be8e', a: 0.52, water: '#2ec4b6', wash: ['screen', '#9de8e0', 0.28], bg: '#2f6a6c', prop: 'coast' },
+  snow:     { land: '#d7e6f5', a: 0.88, water: '#62b8e8', wash: ['screen', '#c6ddf2', 0.58], bg: '#7893ac', prop: 'snow' },
+};
+function propHash(n) { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+function drawBiomeProps(g, biome, w, h, rx, ry, rw, rh, ox, oy, cw, ch, tall, seed = 1) {
+  if (!biome) return;
+  g.save();
+  const edgeSpots = [];
+  const count = 18;
+  for (let i = 0; i < count; i++) {
+    const r1 = propHash(seed + i * 3 + 1), r2 = propHash(seed + i * 3 + 2), r3 = propHash(seed + i * 3 + 3);
+    const x = r1 * w;
+    const topBand = i % 2 === 0;
+    const y = topBand ? Math.max(10, oy * (0.18 + r2 * 0.65)) : Math.min(h - 10, oy + ch * (tall ? D.COLS : D.ROWS) + Math.max(12, (h - (oy + ch * (tall ? D.COLS : D.ROWS))) * (0.2 + r2 * 0.65)));
+    if (x > rx - 14 && x < rx + rw + 14 && !tall) continue;
+    edgeSpots.push([x, y, 0.7 + r3 * 0.65]);
+  }
+  for (const [x, y, s] of edgeSpots) {
+    if (biome === 'forest') {
+      g.fillStyle = 'rgba(10,24,12,.45)'; g.beginPath(); g.ellipse(x, y + 8 * s, 18 * s, 7 * s, 0, 0, TAU); g.fill();
+      g.fillStyle = '#1f4420'; g.beginPath(); g.arc(x, y - 4 * s, 15 * s, 0, TAU); g.fill();
+      g.fillStyle = '#2f612d'; g.beginPath(); g.arc(x - 4 * s, y - 8 * s, 10 * s, 0, TAU); g.fill();
+    } else if (biome === 'desert') {
+      g.fillStyle = 'rgba(110,74,24,.32)'; g.beginPath(); g.ellipse(x, y + 4 * s, 26 * s, 7 * s, 0, 0, TAU); g.fill();
+      g.fillStyle = '#c89242'; g.beginPath(); g.ellipse(x, y, 22 * s, 8 * s, 0, 0, TAU); g.fill();
+      if (s > 1.05) { g.fillStyle = '#3d7a42'; g.fillRect(x - 2.5 * s, y - 16 * s, 5 * s, 16 * s); g.fillRect(x - 8 * s, y - 11 * s, 6 * s, 3.5 * s); g.fillRect(x + 2 * s, y - 9 * s, 6 * s, 3.5 * s); }
+    } else if (biome === 'mountain' || biome === 'hills') {
+      g.fillStyle = biome === 'mountain' ? '#4a4e58' : '#7b7148';
+      g.beginPath(); g.moveTo(x - 18 * s, y + 6 * s); g.lineTo(x - 4 * s, y - 14 * s); g.lineTo(x + 12 * s, y - 4 * s); g.lineTo(x + 20 * s, y + 6 * s); g.closePath(); g.fill();
+      g.fillStyle = biome === 'mountain' ? '#d8e4f0' : '#a89a5c';
+      g.beginPath(); g.moveTo(x - 4 * s, y - 14 * s); g.lineTo(x - 9 * s, y - 5 * s); g.lineTo(x + 3 * s, y - 6 * s); g.closePath(); g.fill();
+    } else if (biome === 'swamp') {
+      g.fillStyle = 'rgba(28,38,14,.55)'; g.beginPath(); g.ellipse(x, y + 3 * s, 16 * s, 6 * s, 0, 0, TAU); g.fill();
+      g.strokeStyle = '#3d3320'; g.lineWidth = 3 * s; g.beginPath(); g.moveTo(x, y + 4 * s); g.lineTo(x - 3 * s, y - 12 * s); g.moveTo(x - 2 * s, y - 6 * s); g.lineTo(x + 6 * s, y - 11 * s); g.stroke();
+      g.fillStyle = '#4c6e2a'; g.beginPath(); g.ellipse(x + 10 * s, y + 2 * s, 6 * s, 3 * s, 0, 0, TAU); g.fill();
+    } else if (biome === 'coast') {
+      g.fillStyle = 'rgba(240,226,184,.5)'; g.beginPath(); g.ellipse(x, y + 2 * s, 20 * s, 7 * s, 0, 0, TAU); g.fill();
+      g.fillStyle = '#7e898c'; g.beginPath(); g.ellipse(x + 5 * s, y - 1 * s, 9 * s, 5 * s, 0, 0, TAU); g.fill();
+    } else if (biome === 'snow') {
+      g.fillStyle = 'rgba(130,165,200,.4)'; g.beginPath(); g.ellipse(x, y + 6 * s, 18 * s, 6 * s, 0, 0, TAU); g.fill();
+      g.fillStyle = '#eef6ff'; g.beginPath(); g.moveTo(x, y - 18 * s); g.lineTo(x - 11 * s, y + 4 * s); g.lineTo(x + 11 * s, y + 4 * s); g.closePath(); g.fill();
+      g.fillStyle = '#9fc5e8'; g.beginPath(); g.moveTo(x, y - 18 * s); g.lineTo(x + 11 * s, y + 4 * s); g.lineTo(x + 1 * s, y + 4 * s); g.closePath(); g.fill();
+    } else {
+      g.fillStyle = '#53802a'; g.beginPath(); g.ellipse(x, y, 10 * s, 4 * s, 0, 0, TAU); g.fill();
+      g.fillStyle = '#f2d96b'; g.beginPath(); g.arc(x - 3 * s, y - 2 * s, 2 * s, 0, TAU); g.arc(x + 4 * s, y - 1 * s, 1.8 * s, 0, TAU); g.fill();
+    }
+  }
+  g.restore();
+}
+
 export class Board {
-  constructor(cv, { team, boss, weather }) {
-    Object.assign(this, { cv, g: cv.getContext('2d'), team, boss, weather });
-    this.theme = THEMES[boss ? D.bossById(boss).arena : 'vale'] || null;
+  constructor(cv, { team, boss, weather, location = null }) {
+    Object.assign(this, { cv, g: cv.getContext('2d'), team, boss, weather, location });
+    this.biome = location?.biome || 'grass';
+    this.theme = boss ? (THEMES[D.bossById(boss).arena] || null) : (BIOME_THEMES[this.biome] || null);
     this.sky = new Sky(weather.id); img(ARENA); img(TOWN2);
   }
   layout() {
@@ -55,7 +114,7 @@ export class Board {
   /** Lay the painted valley under the grid once per layout, with its river on the two river columns. */
   paint() {
     const bg = (this.bg = document.createElement('canvas')); bg.width = this.cv.width; bg.height = this.cv.height;
-    const g = bg.getContext('2d'), { w, h, cw, ch, tall } = this, A = img(ARENA), T = this.theme; g.scale(this.d, this.d); g.imageSmoothingQuality = 'high'; g.fillStyle = '#33401f'; g.fillRect(0, 0, w, h);
+    const g = bg.getContext('2d'), { w, h, cw, ch, tall } = this, A = img(ARENA), T = this.theme; g.scale(this.d, this.d); g.imageSmoothingQuality = 'high'; g.fillStyle = T?.bg || '#33401f'; g.fillRect(0, 0, w, h);
     const a = this.rect(4, 0), b = this.rect(5, 0), rx = Math.min(a[0], b[0]), ry = Math.min(a[1], b[1]), rw = tall ? cw * 5 : cw * 2, rh = tall ? ch * 2 : ch * 5; this.river = [rx, ry, rw, rh];
     const snap = (v) => Math.round(v * this.d) / this.d, strip = (src, dst) => src.slice(1).map((v, i) => [src[i], v, snap(dst[i]), snap(dst[i + 1])]);
     if (A.ok && !tall) { // three columns by three rows, stretched so banks and field edges meet the grid
@@ -71,6 +130,7 @@ export class Board {
       const wash = (m, c, k, r = [0, 0, w, h]) => { g.globalCompositeOperation = m; g.globalAlpha = k; g.fillStyle = c; g.fillRect(...r); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; };
       wash('color', T.land, T.a); wash(...T.wash); const r = tall ? [0, ry + rh * 0.24, w, rh * 0.52] : [rx + rw * 0.22, 0, rw * 0.56, h], W = tall ? g.createLinearGradient(0, r[1], 0, r[1] + r[3]) : g.createLinearGradient(r[0], 0, r[0] + r[2], 0); W.addColorStop(0, T.water + '00'); W.addColorStop(0.18, T.water); W.addColorStop(0.82, T.water); W.addColorStop(1, T.water + '00'); wash('color', W, 1, r); if (T.lava) { wash('color-dodge', W, 0.55, r); wash('lighter', W, 0.28, r); }
     }
+    if (!this.boss) drawBiomeProps(g, this.biome, w, h, rx, ry, rw, rh, this.ox, this.oy, cw, ch, tall, (this.location?.x || 1) * 31 + (this.location?.y || 1) * 17);
     for (const r of D.CAUSEWAYS) this.causeway(g, r);
     for (let c = 0; c < D.COLS; c++) for (let r = 0; r < D.ROWS; r++) { if (D.isRiver(c) && !D.CAUSEWAYS.includes(r)) continue; const [x, y] = this.rect(c, r); g.beginPath(); g.roundRect(x + 2, y + 2, cw - 4, ch - 4, 7); g.strokeStyle = 'rgba(20,14,4,.22)'; g.lineWidth = 2.4; g.stroke(); g.strokeStyle = 'rgba(255,248,220,.3)'; g.lineWidth = 1; g.stroke(); }
     const V = g.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.5, w / 2, h / 2, Math.max(w, h) * 0.66); V.addColorStop(0, 'rgba(8,10,20,0)'); V.addColorStop(1, 'rgba(8,10,20,.52)'); g.fillStyle = V; g.fillRect(0, 0, w, h);

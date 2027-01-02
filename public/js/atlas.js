@@ -4,12 +4,13 @@ import { act } from './net.js';
 
 const KEEP = 900; // chunks of claimed land to remember
 export class Atlas {
-  constructor() { Object.assign(this, { world: null, season: null, empires: {}, lairs: {}, chunks: new Map(), busy: new Map(), version: 0, onLand: () => {}, hold: 0 }); }
+  constructor() { Object.assign(this, { world: null, season: null, empires: {}, lairs: {}, battles: [], chunks: new Map(), busy: new Map(), version: 0, onLand: () => {}, hold: 0 }); }
   /** Empires, lairs, and the season. Land is left to `need`. */
   async refresh() {
     const m = await act('map', { lite: true }); if (m.gen !== W.GEN) throw new Error('The world is being updated. Please try again in a minute.'); if (this.world?.seed !== m.worldSeed) { this.world = W.worldFor(m.worldSeed); this.chunks.clear(); this.busy.clear(); }
-    Object.assign(this, { season: m.season, empires: m.empires, lairs: m.lairs }); this.version++; return this;
+    Object.assign(this, { season: m.season, empires: m.empires, lairs: m.lairs, battles: m.battles || [] }); this.version++; return this;
   }
+  setBattles(list) { this.battles = list || []; this.version++; }
   /** The boss whose lair stands on a tile: one of the named lairs, or a wild one out in the frontier. */
   lair(k) { return (Object.hasOwn(this.lairs, k) ? this.lairs[k] : null) || this.world.lair(k); }
   owner(k) { return this.empires[this.chunks.get(W.chunkOf(k))?.tiles[k]] || null; }

@@ -3,7 +3,7 @@
 // The camera is kept in world pixels. Everything is drawn relative to a tile close to it, because a canvas loses precision at large numbers.
 import * as W from '../shared/worldgen.js';
 import * as D from '../shared/data.js';
-import { img, look } from './art.js';
+import { img, look, drawUnit } from './art.js';
 import { drawKeep, waveFlag, puff, sized } from './bases.js';
 import { calm } from './dom.js';
 import { GLYPHS } from './icons.js';
@@ -73,6 +73,7 @@ export class WorldMap {
   /** Castles and lairs stand taller than their tile, and far away they are icons, so taps on the picture count too. */
   pick(px, py) {
     const k = this.tile(px, py); if (!this.m) return k; const [x, y] = this.world(px, py), far = this.z < FAR, r = 24 / this.z; let best = null, d = Infinity; if (!far && (this.m.owner(k) || this.m.lair(k))) return k;
+    for (const b of this.m.battles || []) { const [a, c] = centerOf(b.tile), dx = Math.abs(x - a), dy = y - c; if (Math.hypot(dx, dy) < Math.max(46, r)) return b.tile; }
     for (const h of [...Object.values(this.m.empires).map((e) => e.home), ...this.dens.map((q) => q.k)]) { if (!h) continue; const [a, b] = centerOf(h), dx = Math.abs(x - a), dy = y - b, e = this.m.empires[this.m.chunks.get(W.chunkOf(h))?.tiles[h]], w = e ? CASTLE[e.tier] : 110, hit = far ? Math.hypot(dx, dy + r * 0.4) < r : dx < w * 0.36 && dy < 30 && dy > -w * 0.42; if (hit && dx + Math.abs(dy) < d) { d = dx + Math.abs(dy); best = h; } }
     return best || k;
   }
@@ -97,6 +98,23 @@ export class WorldMap {
       if (boss) { const b = D.bossById(boss), s = Math.max(108, 50 / z); this.lair(g, b, boss, x, y, t, s / 108); named.push({ n: b.name, lv: null, x, y: y + (s / 108) * 36, kind: 'boss', p: 1e3 }); continue; }
       const mine = e.id === this.mine, ally = this.allies.has(e.id), cw = Math.max(CASTLE[e.tier] || 140, (38 + Math.min(4, e.tier) * 5 + Math.max(0, e.tier - 4) * 2) / z), k = cw / (CASTLE[e.tier] || 140), glow = mine ? '255,206,96' : ally ? rgbOf(ALLY).join() : rgbOf(rimOf(e)).join(); g.save(); g.globalCompositeOperation = 'lighter'; if (mine || ally || far) { g.globalAlpha = (far ? 0.62 : 0.3) + Math.sin(t * 2) * 0.07; g.drawImage(puff(glow), x - cw * 0.78, y - cw * 0.56, cw * 1.56, cw * 1.1); } g.restore();
       drawKeep(g, { tier: e.tier, fort: e.fort, castle: e.castle, flag: e, ruin: e.destroyed, scars: e.scars }, x, y + 32 * k * (far ? 0.55 : 1), cw, { t: t + ph, flagW: Math.max(cw * 0.25, 21 / z) }); named.push({ n: e.name, lv: e.level, x, y: y + (far ? 21 : 34) * k, kind: mine ? 'mine' : ally ? 'ally' : '', p: mine ? 1e4 : ally ? 5e3 : e.level });
+    }
+    for (const b of this.m.battles || []) {
+      const [bx, by] = at(b.x, b.y);
+      if (!seen(bx, by, 100 + 60 / z)) continue;
+      const s = Math.max(1, 0.55 / z), pulse = 0.5 + 0.5 * Math.sin(t * 5);
+      g.save(); g.translate(bx, by);
+      g.globalCompositeOperation = 'lighter';
+      g.globalAlpha = 0.38 + pulse * 0.28; g.drawImage(puff('255,82,102'), -56 * s, -44 * s, 112 * s, 88 * s);
+      g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+      g.strokeStyle = `rgba(255,210,96,${0.65 + pulse * 0.3})`; g.lineWidth = 3 * s; g.beginPath(); g.ellipse(0, 6 * s, 34 * s, 16 * s, 0, 0, TAU); g.stroke();
+      const u0 = b.units?.find((u) => u.t === 0)?.u || 'vowblade', u1 = b.units?.find((u) => u.t === 1)?.u || 'reedbow';
+      const lunge = Math.sin(t * 6.5) * 4.5 * s, us = 38 * s;
+      drawUnit(g, u0, -14 * s + lunge, 10 * s, us, { t, facingX: 1 });
+      drawUnit(g, u1, 14 * s - lunge, 10 * s, us, { t: t + 0.4, facingX: -1 });
+      if (pulse > 0.65) { g.fillStyle = '#fff3b0'; g.beginPath(); g.arc(0, -4 * s, (4 + pulse * 3) * s, 0, TAU); g.fill(); }
+      g.restore();
+      named.push({ n: `⚔ LIVE · R${b.round || 1}`, lv: null, x: bx, y: by + 26 * s, kind: 'boss', p: 2e4 });
     }
     this.frontier(g, t, seen);
     this.plates(g, named); this.clouds(g, d, w, h, t);

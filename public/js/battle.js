@@ -1,5 +1,6 @@
 // The battle screen: HUD, the one action you take each turn, and the animated replay of every turn.
 import * as D from '../shared/data.js';
+import * as W from '../shared/worldgen.js';
 import { $, $$, esc, num, icon, hydrate, price, toast, calm, perkBar, perkCount, tierName } from './ui.js';
 import { act } from './net.js';
 import { sfx, music } from './audio.js';
@@ -19,17 +20,18 @@ const SOUND = { arrow: 'arrow', stone: 'arrow', ring: 'arrow', bolt: 'arrow', ha
 export const wagerText = (s) => (!s || s.type === 'friendly' ? 'Friendly match' : s.type === 'land' ? `${s.amount} ${s.amount === 1 ? 'territory' : 'territories'} at stake` : s.type === 'gems' ? `${num(s.amount)} earned gems each` : `${num(s.amount)} ${D.MAT_NAMES[s.mat]} each`);
 
 export class BattleView {
-  constructor(el, m, { mats, leave, skins }) {
-    Object.assign(this, { el, m, team: m.team, mats, leave, skins, ents: new Map(), vfx: new Vfx(calm.matches, Math.min(innerWidth, innerHeight) <= 620 ? 220 : 420), shots: [], pops: [], order: [], jolt: [null, null], scarNow: [], script: [], mode: null, sel: null, hand: 0, st: m.st, you: m.you, phase: m.phase, dead: false });
+  constructor(el, m, { mats, leave, skins, joinHelp = null }) {
+    Object.assign(this, { el, m, team: m.team, spectator: !!m.spectator, joinHelp, mats, leave, skins, ents: new Map(), vfx: new Vfx(calm.matches, Math.min(innerWidth, innerHeight) <= 620 ? 220 : 420), shots: [], pops: [], order: [], jolt: [null, null], scarNow: [], script: [], mode: null, sel: null, hand: 0, st: m.st, you: m.you, phase: m.phase, dead: false });
     this.until = performance.now() + m.phase.left; this.startAt = performance.now() + m.startsIn;
     this.weather = D.WEATHER.find((w) => w.id === m.weather); this.boss = m.boss && D.bossById(m.boss);
     const side = (t) => { const ps = m.players.filter((p) => p.team === t), b = m.bases[t]; return `<div class="bt-side ${t === this.team ? 'ally' : 'foe'}">${flagEl(b?.flag || ps[0]?.flag, 'big')}<div class="bt-who"><b>${ps.map((p) => esc(p.name) + (p.ai ? ' <i>AI</i>' : '')).join(' & ')}</b><div class="hpbar" data-hp="${t}"><i></i><span></span></div></div></div>`; };
     el.innerHTML = `<header class="bt-top">${side(this.team)}<div class="bt-mid"><b id="bt-phase"></b><span id="bt-clock"></span><small id="bt-round"></small></div>${this.boss ? `<div class="bt-side foe"><img class="bt-boss" src="/assets/bosses/${this.boss.art || this.boss.id}.png" alt=""><div class="bt-who"><b>${esc(this.boss.name)} <i id="bt-ph"></i></b><div class="hpbar boss" data-hp="boss"><i></i><u style="left:60%"></u><u style="left:30%"></u><span></span></div></div></div>` : side(1 - this.team)}
-      <button class="bt-quit" aria-label="Surrender">${icon('flag')}</button></header>
+      <button class="bt-quit" aria-label="${m.spectator ? 'Leave' : 'Surrender'}">${icon(m.spectator ? 'close' : 'flag')}</button></header>
       <div class="bt-stage"><canvas id="field" aria-label="Battlefield"></canvas><div class="bt-badges"><span class="wx" style="--w:${this.weather.color}" title="${esc(this.weather.fx.join('. '))}">${icon(this.weather.icon)} ${this.weather.name}</span><span class="stake">${m.war ? `${icon('wars')} ${m.war.defending ? 'Defending' : 'War'}: ` : ''}${this.boss ? 'Boss battle' : wagerText(m.stake)}</span>${m.bases.map((b, t) => (b?.land && b.land.hp ? `<span class="stake land ${t === this.team ? '' : 'foe'}" title="Level ${b.land.level}, ${num(b.land.soldiers)} soldiers stationed">${icon('territories')} ${esc(b.land.name)}${b.land.tiles > 1 ? ` and ${b.land.tiles - 1} more` : ''}: +${num(b.land.hp)} HP${b.land.guards ? `, ${b.land.guards} ${b.land.guards === 1 ? 'guard' : 'guards'}` : ''}</span>` : '')).join('')}</div><div id="bt-over"></div><div class="bt-tip" id="bt-tip" role="status"></div></div>
-      <footer class="bt-hand"><div id="bt-orders"></div><div class="bt-row"><div class="cp" id="bt-cp"></div><div class="bt-cards" id="bt-cards"></div><div class="bt-crafts" id="bt-crafts"></div><button class="btn big gold" id="bt-end" title="End your turn without acting">Pass</button></div></footer>`;
+      <footer class="bt-hand"><div id="bt-orders"></div>${m.spectator ? `<div class="bt-spec"><span class="tag live">LIVE</span><b id="bt-spec-info">Spectating live battle</b>${m.canHelp ? '<button class="btn gold" id="bt-join-help">Join to Help</button>' : ''}<button class="btn" id="bt-spec-leave">Back to Map</button></div>` : '<div class="bt-row"><div class="cp" id="bt-cp"></div><div class="bt-cards" id="bt-cards"></div><div class="bt-crafts" id="bt-crafts"></div><button class="btn big gold" id="bt-end" title="End your turn without acting">Pass</button></div>'}</footer>`;
     el.hidden = false; document.body.classList.add('in-battle'); music(this.boss ? 'boss' : 'battle');
-    this.cv = $('#field', el); this.board = new Board(this.cv, { team: this.team, boss: m.boss, weather: this.weather });
+    if (m.location) { const loc = document.createElement('span'); loc.className = 'bt-loc'; loc.textContent = `${W.BIOMES[m.location.biome]?.name || m.location.biome} · X ${m.location.x}, Y ${m.location.y}`; $('.bt-pills', el)?.appendChild(loc); }
+    this.cv = $('#field', el); this.board = new Board(this.cv, { team: this.team, boss: m.boss, weather: this.weather, location: m.location });
     preload([...m.deck, ...m.st.ents.filter((e) => e.k === 'u').map((e) => e.u), ...(m.boss ? [m.boss] : []), ...(m.wild ? D.MONSTERS : [])]);
     this.sync(m.st); this.hud(); this.cards(); this.bind();
     if (m.startsIn > 900) this.banner(m.war ? (m.war.defending ? 'You are under attack!' : 'War!') : this.boss ? this.boss.name : m.wild ? 'The Wild Horde' : 'Prepare for battle', m.war ? `${m.war.attacker} marches on ${m.war.defender}` : this.boss ? this.boss.title : m.wild ? `Beasts hold this land. ${wagerText(m.stake)}` : wagerText(m.stake), m.war?.defending ? 'bad' : '', Math.min(2600, m.startsIn));
@@ -37,7 +39,7 @@ export class BattleView {
     let last = performance.now(); const loop = (now) => { if (this.dead) return; requestAnimationFrame(loop); const dt = Math.min(0.05, (now - last) / 1000); last = now; this.frame(now, dt); }; requestAnimationFrame(loop);
   }
   destroy() { this.dead = true; dropReliefs(); this.ac?.abort(); this.el.hidden = true; this.el.innerHTML = ''; document.body.classList.remove('in-battle'); }
-  get mine() { return !this.busy && this.phase.phase === 'plan' && this.phase.seat === this.m.seat; }
+  get mine() { return !this.spectator && !this.busy && this.phase.phase === 'plan' && this.phase.seat === this.m.seat; }
   /** Legal actions of the selected unit, as the server listed them for this turn. */
   get acts() { return (this.mine && this.sel && this.you.acts?.[this.sel]) || null; }
 
@@ -48,6 +50,7 @@ export class BattleView {
     if (m.round === 1 || m.round === D.DRUMS_FROM) this.banner('Your turn', m.round === 1 ? 'Pick 1 action: deploy, craft, or command a unit' : 'War drums sound. Every blow now lands harder each round.', '', 1300); else this.tag('Your turn', 'mine');
   }
   onHelp(m) { this.banner(m.team === this.team ? 'Reinforcements!' : 'Enemy reinforcements', `${m.from} sent ${D.UNITS[m.unit].name}`, m.team === this.team ? '' : 'bad', 1500); }
+  onHelperJoined(m) { if (m.players) this.m.players = m.players; if (m.st) { this.st = m.st; this.sync(m.st); } this.banner('Ally joined!', `${m.name} entered the battle to help`, m.team === this.team ? '' : 'bad', 1600); this.hud(); }
   onMats(mats) { this.mats = mats; this.cards(); }
   onResolve(m) {
     this.flush(); this.busy = false; this.phase = { phase: 'resolve', team: -1, seat: null, round: m.round };
@@ -190,13 +193,14 @@ export class BattleView {
 
   /* ----------------------------------------------------------------- HUD */
   hud() {
-    const p = this.phase, me = this.mine; $('#bt-phase').textContent = p.phase === 'countdown' ? 'Get ready' : me ? 'Your turn' : p.phase === 'resolve' || this.busy ? 'In action' : p.team === this.team ? "Ally's turn" : this.boss ? "Boss's turn" : "Opponent's turn"; $('#bt-round').textContent = p.round ? `Round ${p.round} of ${this.st.max}${p.round >= D.DRUMS_FROM ? `, drums +${Math.round((D.drums(p.round) - 1) * 100)}%` : ''}` : '';
-    this.el.classList.toggle('my-turn', me); $('#bt-end').disabled = !me; this.st.bases.forEach((b, t) => b && this.baseHp(t, b.hp, b.scars)); const b = this.st.ents.find((e) => e.boss); if (b) { this.bossHp(b); $('#bt-ph').textContent = `Phase ${this.st.phase}`; }
+    const p = this.phase, me = this.mine; $('#bt-phase').textContent = this.spectator ? (p.phase === 'resolve' ? 'Live · In action' : 'Spectating live') : p.phase === 'countdown' ? 'Get ready' : me ? 'Your turn' : p.phase === 'resolve' || this.busy ? 'In action' : p.team === this.team ? "Ally's turn" : this.boss ? "Boss's turn" : "Opponent's turn"; $('#bt-round').textContent = p.round ? `Round ${p.round} of ${this.st.max}${p.round >= D.DRUMS_FROM ? `, drums +${Math.round((D.drums(p.round) - 1) * 100)}%` : ''}` : '';
+    this.el.classList.toggle('my-turn', me); const endBtn = $('#bt-end', this.el); if (endBtn) endBtn.disabled = !me; this.st.bases.forEach((b, t) => b && this.baseHp(t, b.hp, b.scars)); const b = this.st.ents.find((e) => e.boss); if (b) { this.bossHp(b); $('#bt-ph').textContent = `Phase ${this.st.phase}`; }
   }
   setBar(k, hp, max) { const e = $(`[data-hp="${k}"]`, this.el); if (!e) return; $('i', e).style.transform = `scaleX(${Math.max(0, hp / max)})`; $('span', e).textContent = `${num(hp)} / ${num(max)}`; }
   baseHp(t, hp, marks) { (this.hpNow ||= [])[t] = hp; if (marks) this.scarNow[t] = marks; const b = this.st.bases[t]; if (b) this.setBar(t, hp, b.max); }
   bossHp(e) { this.setBar('boss', e.hp, e.max); }
   cards() {
+    if (this.spectator || !this.you) return;
     const y = this.you, me = this.mine; $('#bt-cp').innerHTML = `${icon('energy')}<b>${y.cp}</b><small>Command</small>`;
     // A big deck is dealt a few cards at a time: the arrows, a swipe, or the mouse wheel bring up the rest.
     const deck = this.m.deck, n = this.handSize, more = deck.length > n; this.hand = more ? Math.max(0, Math.min(this.hand, deck.length - n)) : 0; const page = (d, t) => `<button class="hpage" data-page="${d}" aria-label="${t} cards"><b>${d < 0 ? '‹' : '›'}</b></button>`;
@@ -265,12 +269,12 @@ export class BattleView {
     addEventListener('pointermove', (e) => { if (!drag) return; if (!drag.on && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 12) { drag.on = true; this.mode = { k: drag.k, id: drag.id }; this.orders(); } if (drag.on) this.hover = at(e); }, { signal: s });
     addEventListener('pointerup', (e) => { const d = drag; drag = null; if (!d) return; if (d.on) { const t = at(e); if (t) this.place(t); else { this.mode = null; const dx = e.clientX - d.x; if (d.k === 'unit' && Math.abs(dx) > 40 && e.target.closest?.('.bt-hand')) this.turnHand(dx < 0 ? 1 : -1); else this.cards(); } this.hover = null; } else { this.mode = d.was === d.id ? null : { k: d.k, id: d.id }; this.sel = null; sfx('card'); this.cards(); } }, { signal: s });
     addEventListener('pointercancel', () => { drag = null; }, { signal: s });
-    let spun = 0; $('#bt-cards', this.el).addEventListener('wheel', (e) => { e.preventDefault(); const v = e.deltaY || e.deltaX; if (Math.abs(v) < 4 || e.timeStamp - spun < 120) return; spun = e.timeStamp; this.turnHand(v, 1); }, { signal: s, passive: false }); addEventListener('resize', () => this.cards(), { signal: s });
+    let spun = 0; $('#bt-cards', this.el)?.addEventListener('wheel', (e) => { e.preventDefault(); const v = e.deltaY || e.deltaX; if (Math.abs(v) < 4 || e.timeStamp - spun < 120) return; spun = e.timeStamp; this.turnHand(v, 1); }, { signal: s, passive: false }); addEventListener('resize', () => this.cards(), { signal: s });
     this.el.addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b || b.disabled) return;
       if (b.dataset.page) { sfx('click'); return this.turnHand(+b.dataset.page); }
       if (b.dataset.plans) { sfx('click'); this.plans++; return this.cards(); }
-      if (b.id === 'bt-end') { sfx('horn'); this.send('end_turn'); } else if (b.classList.contains('bt-quit')) this.leave();
+      if (b.id === 'bt-end') { sfx('horn'); this.send('end_turn'); } else if (b.id === 'bt-spec-leave' || b.classList.contains('bt-quit')) this.leave(); else if (b.id === 'bt-join-help' && this.joinHelp) { b.disabled = true; this.joinHelp(); }
       else if (b.dataset.kind) { const k = b.dataset.kind; if (k === 'advance' && this.mode?.k === k && this.acts?.go) this.unitAct(k, {}); else { sfx('click'); this.mode = this.mode?.k === k ? null : { k }; this.orders(); } }
       else if (b.dataset.desel) { this.sel = null; this.mode = null; this.cards(); }
       else if (b.dataset.unitCard && e.detail === 0) { this.mode = { k: 'unit', id: b.dataset.unitCard }; this.cards(); } else if (b.dataset.craft && e.detail === 0) { this.mode = { k: 'craft', id: b.dataset.craft }; this.cards(); } // keyboard

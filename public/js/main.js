@@ -142,14 +142,15 @@ on('queue', (m) => {
 on('queue_off', (m) => { queue = null; closeModal(); toast(m.reason, 'bad'); });
 on('match_start', (m) => {
   show.cut(); queue = null; afterModal = null; warTarget = null; closeModal(); const back = view?.m.room === m.room; if (view) view.destroy(); $('#app').inert = true; $('#screen').innerHTML = ''; if (!back) matchChat(true);
-  view = new BattleView($('#battle'), m, { mats: S.p.mats, skins: S.p.equip, leave: () => modal(`<h2>Surrender this battle?</h2><p>It counts as a loss and pays almost nothing.${m.stake.type !== 'friendly' ? ` You will lose your stake: ${wagerText(m.stake)}.` : ''}</p><div class="row"><button class="btn big" data-act="close">Keep fighting</button><button class="btn big crimson" data-act="surrender">Surrender</button></div>`) });
+  view = new BattleView($('#battle'), m, { mats: S.p.mats, skins: S.p.equip, leave: m.spectator ? async () => { try { await act('spectate_leave'); } catch {} endView(); go('map'); } : () => modal(`<h2>Surrender this battle?</h2><p>It counts as a loss and pays almost nothing.${m.stake.type !== 'friendly' ? ` You will lose your stake: ${wagerText(m.stake)}.` : ''}</p><div class="row"><button class="btn big" data-act="close">Keep fighting</button><button class="btn big crimson" data-act="surrender">Surrender</button></div>`), joinHelp: m.spectator ? () => act('join_help', { room: m.room }).catch((e) => toast(e.message, 'bad')) : null });
   if (location.search.includes('debug')) window.__view = view;
 });
-on('turn', (m) => view?.onTurn(m)); on('resolve', (m) => view?.onResolve(m)); on('help', (m) => view?.onHelp(m));
+on('turn', (m) => view?.onTurn(m)); on('resolve', (m) => view?.onResolve(m)); on('help', (m) => view?.onHelp(m)); on('helper_joined', (m) => { view?.onHelperJoined?.(m); toast(`${m.name} joined the battle!`, 'good'); }); on('battles_update', ({ battles }) => { if (S.map) { S.map.setBattles(battles); if (S.tab === 'map') showTile(); } });
 on('match_abort', (m) => { endView(); toast(m.reason, 'bad'); });
 function endView() { view?.destroy(); view = null; $('#app').inert = false; matchChat(false); music('menu'); render(); load(S.tab); }
 function stakeLine(s) { if (!s || s.type === 'friendly') return ''; const what = s.type === 'land' ? `${s.land.length || s.amount} ${(s.land.length || s.amount) === 1 ? 'territory' : 'territories'}${s.land.length ? ` (${s.land.map(tileName).join(', ')})` : ''}` : s.type === 'gems' ? `${num(s.amount)} earned gems` : `${num(s.amount)} ${D.MAT_NAMES[s.mat]}`; return `<p class="stakeline ${s.draw ? '' : s.won ? 'ok' : 'bad'}">${s.draw ? 'Draw. Your stake was returned.' : `${s.won ? 'Wager won' : 'Wager lost'}: ${esc(what)}`}</p>`; }
 on('match_end', (m) => {
+  if (m.spectator) { modal(`<div class="result"><h2>Battle ended</h2><p>${m.draw ? 'The battle ended in a draw.' : `Side ${m.winner + 1} won the battle.`}</p><div class="row"><button class="btn big gold" data-act="spectateleave">Back to Map</button></div></div>`, { lock: true }); return; }
   const r = m.result, me = m.stats[m.seat], boss = m.boss && D.bossById(m.boss);
   const why = { base: m.win ? 'The enemy base is rubble.' : 'Your base has fallen.', boss: `${boss?.name} is defeated.`, time: 'The boss outlasted your army.', surrender: m.win ? 'The enemy surrendered.' : 'You left the field.', damage: m.win ? 'You did more damage to their base.' : 'They did more damage to your base.', field: m.win ? 'Your army won the field.' : 'Their army won the field.', draw: 'Neither side would break.' }[m.reason] || '';
   const last = view?.epilogue() || 0; // the fort finishes falling, or the boss dying, before anything covers it
@@ -253,7 +254,10 @@ const A = {
   fset: (id) => { const [k, v] = id.split(':'); F.f[k] = v; drawF(); }, fdrop: () => { F.url = F.blob = null; drawF(); }, unblock: async (id) => { await act('chat_block', { pid: id, on: false }); openSettings(); },
   qnow: () => act('queue_now'), qcancel: async () => { queue = null; closeModal(); await act('queue_cancel'); },
   bosssolo: (id) => act('boss_solo', { boss: id }), bossally: (id) => act('queue', { mode: 'boss', boss: id }), strikesolo: () => act('strike_solo'), strikejoint: () => act('queue', { mode: 'strike' }),
-  surrender: async () => { closeModal(); await act('surrender'); }, home: () => { closeModal(); endView(); },
+  surrender: async () => { closeModal(); await act('surrender'); },
+  spectate: (id) => act('spectate', { room: id }),
+  spectateleave: async () => { closeModal(); try { await act('spectate_leave'); } catch {} endView(); go('map'); },
+  joinhelp: (id) => act('join_help', { room: id }), home: () => { closeModal(); endView(); },
   again: async () => {
     const a = again; closeModal(); endView();
     if (a.kind === 'boss') return a.human ? act('queue', { mode: 'boss', boss: a.boss }) : act('boss_solo', { boss: a.boss });
